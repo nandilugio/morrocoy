@@ -128,8 +128,8 @@ request (exit 253).
 ```
 privileged side                               guest trusted/shop
 ┌──────────────┐  guest_exec                  ┌──────────────────────────────┐
-│ penyero      │  (docker exec -i             │ penyero relay                │
-│ serve        │   cayo-trusted-shop          │   listens on a Unix socket   │
+│ penyero      │  (cayo exec                  │ penyero relay                │
+│ serve        │   trusted shop               │   listens on a Unix socket   │
 │ trusted shop │ ────── penyero relay) ─────▶ │   in the guest               │
 │              │ ◀───── stdin/stdout ───────▶ │                          ▲   │
 └──────────────┘                              │ penyero request ... ─────┘   │

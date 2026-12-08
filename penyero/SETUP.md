@@ -21,8 +21,8 @@ verification. It meets the deployment contract (SPEC.md §4):
 1. **Separation.** Guests run in colima VMs that mount only their exchange directories and,
    read-only (enforced by the host), the human's dotfiles and whatever `CAYO_VM_MOUNTS` adds
    (clean clones for compose). Nothing of `~/.penyero` is visible to them.
-2. **A way to run a program inside a guest:** `docker --context colima-cayo exec -i
-   cayo-<profile>-<name>`, the `guest_exec` of §3.
+2. **A way to run a program inside a guest:** `cayo exec <profile> <name>`, the `guest_exec` of
+   §3.
 3. **No path back.** Guests get no runtime socket, no capabilities, no privilege escalation and no
    terminal device of the host's (cayo's README).
 4. **One guest per trust domain:** a cayo guest per project and profile.
@@ -45,16 +45,17 @@ a reviewed tag, never from a guest.
 ```toml
 # ~/.penyero/config.toml
 [profiles.trusted]
-guest_exec = ["docker", "--context", "colima-cayo", "exec", "-i", "cayo-{profile}-{name}"]
+guest_exec = ["cayo", "exec", "{profile}", "{name}"]
 
 [profiles.public]
-guest_exec = ["docker", "--context", "colima-cayo", "exec", "-i", "cayo-{profile}-{name}"]
+guest_exec = ["cayo", "exec", "{profile}", "{name}"]
 ```
 
-`--context` selects cayo's VM explicitly, since the machine's default Docker context is not
-cayo's, and the broker starts `guest_exec` with its fixed environment (SPEC.md §8), so a
-`DOCKER_CONTEXT` exported in your shell wouldn't reach it either. The relay runs as the guest's
-user, `cayo`, and listens in its home volume (DESIGN.md §3).
+`cayo exec` finds the guest in its profile's VM, and refuses a guest that was created with
+another profile, which is what keeps a broker started for the wrong profile away from it (SPEC.md
+§8, Resolution). The broker starts `guest_exec` with its fixed environment (SPEC.md §8), so `cayo`
+must be on that `PATH`, or be given here by its full path. The relay runs as the guest's user,
+`cayo`, and listens in its home volume (DESIGN.md §3).
 
 ## 4. The approval pane
 
@@ -234,7 +235,7 @@ The same penyero configuration works with a different `guest_exec` template per 
 
 | Setup | `guest_exec` | Notes |
 |---|---|---|
-| cayo (this document) | `docker --context colima-cayo exec -i cayo-{profile}-{name}` | Dedicated VMs that see only their mounts; read-only enforced by the host |
+| cayo (this document) | `cayo exec {profile} {name}` | Dedicated VMs that see only their mounts; read-only enforced by the host |
 | Docker Desktop, Podman machine | `docker exec -i <container>` (or `podman`) | One VM shared with all the machine's containers: what an escape reaches is its file sharing, by default the whole home |
 | Apple `container` (macOS 26) | `container exec -i <container>` **(verify)** | One lightweight VM per container: a VM boundary between guests too. Same OCI images |
 | Lima VM | `limactl shell <vm>` or `ssh` **(verify)** | Full VM per guest |

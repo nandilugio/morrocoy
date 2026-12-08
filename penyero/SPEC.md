@@ -634,7 +634,7 @@ run = ["~/.penyero/resources/ask-human"]   # echoes the task back (§8, human re
 input = "stdin"
 
 [profiles.trusted]
-guest_exec = ["docker", "--context", "colima-cayo", "exec", "-i", "cayo-{profile}-{name}"]
+guest_exec = ["cayo", "exec", "{profile}", "{name}"]
 [profiles.trusted.resources]
 prod-db-ro = { confirm_request = false, confirm_output = false }
 prod-db-rw = {}
@@ -642,7 +642,7 @@ aws-readonly = { confirm_request = false }
 ask-human = {}
 
 [profiles.public]
-guest_exec = ["docker", "--context", "colima-cayo", "exec", "-i", "cayo-{profile}-{name}"]
+guest_exec = ["cayo", "exec", "{profile}", "{name}"]
 [profiles.public.resources]
 prod-db-ro = {}            # every request and every output is confirmed
 aws-readonly = {}
@@ -664,10 +664,12 @@ The broker validates at start:
 - A profile entry for a resource that does not exist is an error.
 - `guest_exec` must contain both `{profile}` and `{name}`. With the name, two guests of one
   profile cannot resolve to the same command. With the profile, a broker started for the wrong
-  profile finds no guest: penyero can't check what a guest really is (§4, item 5), but the
-  deployment names guests by profile, so `serve trusted shop` can't reach the `public` guest
-  `shop` and hand it `trusted`'s resources. The template should keep the two apart, so that no
-  two pairs give the same command (the reference deployment allows no `-` in names).
+  profile reaches no guest, as long as the deployment's command refuses a guest of another
+  profile: penyero can't check what a guest really is (§4, item 5), so the deployment does. In
+  the reference deployment `cayo exec` refuses a guest that wasn't created with the profile it
+  is given, so `serve trusted shop` can't reach a `public` guest `shop` and hand it `trusted`'s
+  resources. A template that puts both in one argument should keep them apart, so that no two
+  pairs give the same command.
 
 ### General settings
 
