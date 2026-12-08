@@ -76,8 +76,9 @@ Only the active prompt reads the terminal. Input that arrives before a prompt is
 flushed (`termios.tcflush`). The prompt turns on the terminal's bracketed paste mode and drops
 whatever arrives between its markers, except while the human types a message. A prompt whose
 request is cancelled or dropped is redrawn as withdrawn and waits for Enter; until then decision
-keys do nothing, and the next prompt is drawn, after a flush, only once the human continues. Entries for other requests are printed between
-prompts, or held while the human types a message (SPEC.md §7).
+keys do nothing, and the next prompt is drawn, after a flush, only once the human continues.
+Entries for other requests are printed between prompts, or held while the human types a message
+(SPEC.md §7).
 
 All text from the guest or a resource goes through one function before it reaches the terminal:
 bytes are decoded as UTF-8, undecodable ones shown as `\xNN`, and every character for which
