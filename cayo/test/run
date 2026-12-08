@@ -1,5 +1,5 @@
 #!/bin/sh
-# test/run: exercise cayo against the running `cayo` VM (and `cayo-hostile`, if it runs too).
+# test/run: exercise cayo against the running cayo-vm-trusted (and cayo-vm-hostile, if it runs).
 # It creates guests named selftest.a and selftest_a (names one pattern would confuse), checks each
 # command on them, and removes them. It uses a configuration directory of its own (CAYO_DIR), so
 # your ~/.cayo, your image layers and your guests are not involved; host port 18731 must be free.
@@ -43,8 +43,8 @@ trap 'remove_guests; rm -rf "$CAYO_DIR"' EXIT
 trap 'exit 1' INT TERM HUP PIPE
 remove_guests   # what a run that was killed left behind
 
-vm=cayo
-in_vm info >/dev/null 2>&1 || { echo "test/run: VM cayo isn't running: cayo vm start cayo" >&2; exit 1; }
+vm="cayo-vm-trusted"
+in_vm info >/dev/null 2>&1 || { echo "test/run: VM $vm isn't running: cayo vm start trusted" >&2; exit 1; }
 a="cayo-guest-selftest.a"; b="cayo-guest-selftest_a"
 
 # ---- new -------------------------------------------------------------------------------------
@@ -53,7 +53,7 @@ is "new: the guest and its proxy carry its label" "$(names -a --filter "label=ca
 is "new: the guest records its profile" "$(in_vm inspect -f '{{index .Config.Labels "cayo.profile"}}' "$a")" trusted
 check "new: the allow-list starts as default.txt" cmp -s "$CAYO_DIR/egress/default.txt" "$CAYO_DIR/egress/$a.txt"
 is "new: guest-init ran in the guest, with its variables" "$(echo 'cat ~/init-ran' | "$cayo" exec trusted selftest.a sh)" "trusted selftest.a hello"
-is "ls: lists it, with its VM and state" "$("$cayo" ls 2>/dev/null | awk '$2 == "selftest.a" { print $1, $3, $4 }')" "trusted cayo running"
+is "ls: lists it, with its VM and state" "$("$cayo" ls 2>/dev/null | awk '$2 == "selftest.a" { print $1, $3, $4 }')" "trusted cayo-vm-trusted running"
 refuses "new: refuses a name that is taken" "$cayo" new trusted selftest.a
 refuses "new: also for another profile" "$cayo" new public selftest.a
 check "new: a second guest, with a look-alike name" "$cayo" new trusted selftest_a
@@ -116,7 +116,7 @@ is "rm: its containers are gone" "$(names -a --filter "label=cayo.guest=$a")" ""
 refuses "rm: its home volume is gone" in_vm volume inspect "$a-home"
 refuses "rm: its network is gone" in_vm network inspect "$a"
 refuses "rm: its allow-list is gone" [ -e "$CAYO_DIR/egress/$a.txt" ]
-refuses "rm: its empty exchange directory is gone" [ -e "$HOME/cayo-exchange/cayo/$a" ]
+refuses "rm: its empty exchange directory is gone" [ -e "$HOME/cayo-exchange/$vm/$a" ]
 is "rm: the look-alike guest is untouched" "$(names --filter "label=cayo.guest=$b")" "$b $b-proxy "
 refuses "rm: refuses a guest that doesn't exist" sh -c "echo y | '$cayo' rm trusted selftest.a"
 echo y | "$cayo" rm trusted selftest_a >/dev/null 2>&1
@@ -125,7 +125,7 @@ refuses "new: refuses a home volume left by another profile's guest" "$cayo" new
 in_vm volume rm cayo-guest-selftest.c-home >/dev/null
 
 # ---- hostile profiles, when their VM runs ----------------------------------------------------
-vm="cayo-hostile"
+vm="cayo-vm-hostile"
 if in_vm info >/dev/null 2>&1; then
   check "hostile-web: new" env CAYO_INIT_WORD=secret "$cayo" new hostile-web selftest.a
   refuses "hostile-web: guest-init never runs" in_vm exec cayo-guest-selftest.a test -e /home/cayo/init-ran
@@ -133,7 +133,7 @@ if in_vm info >/dev/null 2>&1; then
   check "hostile-sample: new" "$cayo" new hostile-sample selftest.c
   check "hostile-sample: verify passes" "$cayo" verify hostile-sample selftest.c
 else
-  echo "skip  hostile profiles (VM cayo-hostile isn't running: cayo vm start cayo-hostile)"
+  echo "skip  hostile profiles (VM $vm isn't running: cayo vm start hostile)"
 fi
 
 if [ "$fails" -eq 0 ]; then echo "all passed"; else echo "$fails failed"; exit 1; fi

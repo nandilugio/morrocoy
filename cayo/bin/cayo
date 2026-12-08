@@ -17,7 +17,7 @@
 #   cayo verify <profile> <name> [allowed-url]  check it against README.md's checklist
 #   cayo build                                  rebuild the guest and sidecar images in each
 #                                               running VM, on an updated base
-#   cayo vm start|stop|delete <vm>              create or start a VM (cayo, cayo-hostile) with its
+#   cayo vm start|stop|delete <vm>              create or start a VM (trusted, hostile) with its
 #                                               mounts; stop it; delete it with all its data
 # Profiles are trust levels: trusted, public, hostile-web, hostile-sample (README.md). Each one is
 # a container shape: which VM it runs in, what is mounted, and how it reaches the network. A guest
@@ -26,7 +26,7 @@ set -eu
 
 usage() { sed -n '3,21p' "$0" | sed 's/^# \{0,1\}//' >&2; exit 64; }
 die() { echo "cayo: $*" >&2; exit 1; }
-vms="cayo cayo-hostile"
+vms="cayo-vm-trusted cayo-vm-hostile"   # as colima and Docker know them; commands say trusted, hostile
 
 # The checkout holds the tool (this script, the Dockerfiles, the proxies'
 # configuration); ~/.cayo holds the user's files: config, guest-init, image/, egress/ allow-lists.
@@ -37,7 +37,7 @@ user_dir=${CAYO_DIR:-$HOME/.cayo}   # CAYO_DIR: another directory, as test/run u
 # Settings, overridable in ~/.cayo/config, a shell file of these variables (README.md).
 CAYO_DOTFILES="$user_dir/dotfiles"          # mounted read-only into trusted and public guests
 CAYO_DOTFILES_MOUNT=/home/cayo/.dotfiles    # where guests see it
-CAYO_VM_MOUNTS=                             # more host paths for the cayo VM, read-only
+CAYO_VM_MOUNTS=                             # more host paths for cayo-vm-trusted, read-only
 CAYO_NO_PROXY=${CAYO_NO_PROXY:-}            # hosts a new guest reaches directly (its dev services)
 [ ! -f "$user_dir/config" ] || . "$user_dir/config"
 
@@ -60,15 +60,15 @@ guest_image() {
 vm_start() {
   vm=$1; exchange_root="$HOME/cayo-exchange/$vm"
   case $vm in
-    cayo)
+    cayo-vm-trusted)
       set -- --cpus 4 --memory 8 --mount "$exchange_root:w"
       dotfiles=$(dotfiles_path); [ -z "$dotfiles" ] || set -- "$@" --mount "$dotfiles"
       for path in $CAYO_VM_MOUNTS; do set -- "$@" --mount "$path"; done ;;
-    cayo-hostile)
+    cayo-vm-hostile)
       set -- --cpus 2 --memory 2 --mount "$exchange_root:w" ;;
   esac
   if docker --context "colima-$vm" info >/dev/null 2>&1; then
-    echo "cayo: $vm is running; to change its mounts: cayo vm stop $vm, then start it again"
+    echo "cayo: $vm is running; to change its mounts: cayo vm stop ${vm#cayo-vm-}, then start it again"
   else
     mkdir -p "$exchange_root"
     # --activate=false: the machine's default Docker context stays what it was.
@@ -94,13 +94,13 @@ build_images() {
 
 vm_command() {
   [ $# -eq 2 ] || usage
-  case " $vms " in *" $2 "*) ;; *) die "unknown VM $2 (VMs: $vms)" ;; esac  # never another colima VM
+  case $2 in trusted|hostile) vm="cayo-vm-$2" ;; *) die "unknown VM $2 (VMs: trusted, hostile)" ;; esac
   case $1 in
-    start)  vm_start "$2" ;;
-    stop)   colima stop --profile "$2" ;;
+    start)  vm_start "$vm" ;;
+    stop)   colima stop --profile "$vm" ;;
     # --data: otherwise the VM's Docker data (images, guests' home volumes) stays on disk, and a
     # VM created later with the same name gets it back.
-    delete) colima delete --data --profile "$2" ;;
+    delete) colima delete --data --profile "$vm" ;;
     *)      usage ;;
   esac
 }
@@ -111,7 +111,7 @@ build_command() {
     docker --context "colima-$vm" info >/dev/null 2>&1 || continue
     build_images "$vm"; built=1
   done
-  [ -n "$built" ] || die "no VM is running; start one with: cayo vm start cayo"
+  [ -n "$built" ] || die "no VM is running; start one with: cayo vm start trusted"
 }
 
 # ---- Guests ----------------------------------------------------------------------------------
@@ -127,13 +127,13 @@ guest_context() {
   guest="cayo-guest-$name"           # the container; also the prefix of its network and sidecars
   home_volume="$guest-home"
   case $profile in
-    trusted|public)             vm=cayo;         egress=allowlist ;;
-    hostile-web)                vm=cayo-hostile; egress=public ;;
-    hostile-sample)             vm=cayo-hostile; egress=none ;;
+    trusted|public)             vm=cayo-vm-trusted; egress=allowlist ;;
+    hostile-web)                vm=cayo-vm-hostile; egress=public ;;
+    hostile-sample)             vm=cayo-vm-hostile; egress=none ;;
     *) die "unknown profile $profile (profiles: trusted, public, hostile-web, hostile-sample)" ;;
   esac
   export DOCKER_CONTEXT="colima-$vm"
-  docker info >/dev/null 2>&1 || die "VM $vm isn't running; start it with: cayo vm start $vm"
+  docker info >/dev/null 2>&1 || die "VM $vm isn't running; start it with: cayo vm start ${vm#cayo-vm-}"
   # The profile is no part of a guest's name, so a name is one guest in its VM, and the profile it
   # was created with is recorded on its container and on its home volume. A command that names
   # another is refused: nothing meant for a guest of one profile reaches a guest of another.
@@ -506,8 +506,8 @@ list_guests() {
     docker --context "colima-$vm" ps -a --filter label=cayo.role=guest \
       --format '{{.Label "cayo.profile"}} {{.Names}} {{.State}}' \
       | sed -n "s/^\([^ ]*\) cayo-guest-\([^ ]*\) \(.*\)\$/\1 \2 $vm \3/p"
-  done | sort | awk 'BEGIN { printf "%-15s %-20s %-13s %s\n", "PROFILE", "NAME", "VM", "STATE" }
-                     { printf "%-15s %-20s %-13s %s\n", $1, $2, $3, $4 }'
+  done | sort | awk 'BEGIN { printf "%-15s %-20s %-16s %s\n", "PROFILE", "NAME", "VM", "STATE" }
+                     { printf "%-15s %-20s %-16s %s\n", $1, $2, $3, $4 }'
 }
 
 # ---- Dispatch --------------------------------------------------------------------------------

@@ -3,7 +3,7 @@
 Isolated workspaces for AI agents, and for any other work you don't fully trust: each one a container in a VM of its own, seeing only what you give it and reaching the network only through an allow-list.
 
 ```
-cayo vm start cayo                                  # the VM for trusted and public guests
+cayo vm start trusted                               # the VM for trusted and public guests
 cayo new trusted shop                               # a workspace for the "shop" project
 cayo exec trusted shop                              # a shell in it: clone, code, run the agent
 cayo allow trusted shop api.anthropic.com           # let it reach one more host
@@ -28,10 +28,10 @@ The framing is Meta's *Agents Rule of Two*, with Simon Willison's *lethal trifec
 
 | Profile | Meant for | VM | Gets | Egress |
 |---|---|---|---|---|
-| `trusted` | your own projects and vetted sources | `cayo` | your dotfiles, read-only | proxy, allow-list |
-| `public` | open-source work: public issues, PRs, the web | `cayo` | your dotfiles, read-only (and you put no credentials in it) | proxy, allow-list |
-| `hostile-web` | content that may target automated readers | `cayo-hostile` | nothing of yours | proxy, any public address; never the host or local network |
-| `hostile-sample` | samples, exploits, CTF material | `cayo-hostile` | nothing of yours | none at all |
+| `trusted` | your own projects and vetted sources | `cayo-vm-trusted` | your dotfiles, read-only | proxy, allow-list |
+| `public` | open-source work: public issues, PRs, the web | `cayo-vm-trusted` | your dotfiles, read-only (and you put no credentials in it) | proxy, allow-list |
+| `hostile-web` | content that may target automated readers | `cayo-vm-hostile` | nothing of yours | proxy, any public address; never the host or local network |
+| `hostile-sample` | samples, exploits, CTF material | `cayo-vm-hostile` | nothing of yours | none at all |
 
 Hostile guests run in a VM of their own, so even an escape from one never meets a trusted guest. They are meant to be disposable: created for the task, removed after.
 
@@ -44,7 +44,7 @@ Requirements: macOS with [colima](https://github.com/abiosoft/colima) and the Do
 ```sh
 git clone https://github.com/nandilugio/morrocoy ~/.local/share/morrocoy
 ln -s ~/.local/share/morrocoy/cayo/bin/cayo ~/.local/bin/
-cayo vm start cayo
+cayo vm start trusted
 ```
 
 `cayo new` creates what it needs under `~/.cayo` (a guest's allow-list starts empty, so its proxy refuses everything until you allow hosts, unless `~/.cayo/egress/default.txt` gives new guests a starting list); the rest of the configuration is optional.
@@ -67,7 +67,7 @@ The checkout holds the tool; `~/.cayo` holds yours. `examples/` has a template f
 ~/cayo-exchange/<vm>/<guest>/   exchange directories: guest-written, so kept out of ~/.cayo
 ```
 
-- **`config`**: `CAYO_DOTFILES` (a directory mounted read-only into `trusted` and `public` guests; default `~/.cayo/dotfiles`; may be a link to your dotfiles checkout; when it doesn't exist, guests get none and `cayo new` says so), `CAYO_DOTFILES_MOUNT` (where guests see it; default `/home/cayo/.dotfiles`), `CAYO_VM_MOUNTS` (more host paths for the `cayo` VM, read-only, space-separated), any `CAYO_INIT_*` variables for `guest-init`, and `CAYO_NO_PROXY` (hosts a guest reaches directly: its HTTP dev services; per project, so usually in the environment of `cayo new`).
+- **`config`**: `CAYO_DOTFILES` (a directory mounted read-only into `trusted` and `public` guests; default `~/.cayo/dotfiles`; may be a link to your dotfiles checkout; when it doesn't exist, guests get none and `cayo new` says so), `CAYO_DOTFILES_MOUNT` (where guests see it; default `/home/cayo/.dotfiles`), `CAYO_VM_MOUNTS` (more host paths for `cayo-vm-trusted`, read-only, space-separated), any `CAYO_INIT_*` variables for `guest-init`, and `CAYO_NO_PROXY` (hosts a guest reaches directly: its HTTP dev services; per project, so usually in the environment of `cayo new`).
 - **`guest-init`**: `cayo new` pipes it into the new guest's shell, so it runs inside the guest as its user, with `CAYO_PROFILE`, `CAYO_NAME` and every `CAYO_INIT_*` variable (from `config` or the environment: `CAYO_INIT_GIT_EMAIL=you@example.com cayo new trusted shop`). Use it to link your dotfiles into place, set a git identity, install a shell framework. It never runs in hostile guests, which get nothing of yours, and `cayo recreate` doesn't run it again: the guest keeps its home.
 - **`image/Dockerfile`** and **`image/<profile>/Dockerfile`**: your layers on the guest image (Image, below): the tools you want in every guest, and what one profile needs on top (or instead). Only what installs outside the home belongs in an image.
 - **What to keep private.** The allow-lists, the overrides and the guest names all name your projects and the hosts you trust, so keep them local (they are in `~/.cayo`, not in the checkout). The rest (`config`, `guest-init`, `image/`) can live in a public dotfiles repository, as long as it holds no secrets.
@@ -92,7 +92,7 @@ cayo allow  <profile> <name> <host>...      add hosts to its allow-list, and rel
 cayo verify <profile> <name> [allowed-url]  check it against the checklist (Verification)
 cayo build                                  rebuild the guest and sidecar images in each
                                             running VM, on an updated base
-cayo vm start|stop|delete <vm>              create or start a VM (cayo, cayo-hostile) with its
+cayo vm start|stop|delete <vm>              create or start a VM (trusted, hostile) with its
                                             mounts; stop it; delete it with all its data
 ```
 
@@ -105,7 +105,7 @@ A guest keeps the profile it was created with (a label on its container and on i
 ## How it works
 
 ```
-host                                          colima VM cayo (trusted, public guests)
+host                                          colima VM cayo-vm-trusted (trusted, public guests)
 ┌─────────────────────────────────────────┐   ┌──────────────────────────────────┐
 │ terminal + tmux                         │   │ guest shop (cayo-guest-shop)     │
 │   panes: cayo exec … (docker exec -it)  │──▶│   editor + LSP, agent, tests,    │
@@ -116,17 +116,17 @@ host                                          colima VM cayo (trusted, public gu
 │ browser                                 │   │ egress proxy, port forwarders    │
 │                                         │   │ dev services (project compose)   │
 └─────────────────────────────────────────┘   └──────────────────────────────────┘
-                                              colima VM cayo-hostile (hostile-* guests)
+                                              colima VM cayo-vm-hostile (hostile-* guests)
 ```
 
 ### VMs
 
-[colima](https://github.com/abiosoft/colima) runs Docker Engine in a [Lima](https://lima-vm.io) VM; both are open source. cayo gives guests two VMs of its own, `cayo` and `cayo-hostile`, and holds their one definition: `cayo vm start` runs `colima start` with each VM's full list of mounts. The `cayo` VM mounts its exchange root (`~/cayo-exchange/cayo`, writable), the dotfiles' real path and `CAYO_VM_MOUNTS`; `cayo-hostile` mounts only its own exchange root. Any other command whose VM isn't running stops and names the command that starts it.
+[colima](https://github.com/abiosoft/colima) runs Docker Engine in a [Lima](https://lima-vm.io) VM; both are open source. cayo gives guests two VMs of its own, `cayo-vm-trusted` and `cayo-vm-hostile` (`trusted` and `hostile` to `cayo vm`, as a guest `shop` is the container `cayo-guest-shop`), and holds their one definition: `cayo vm start` runs `colima start` with each VM's full list of mounts. `cayo-vm-trusted` mounts its exchange root (`~/cayo-exchange/cayo-vm-trusted`, writable), the dotfiles' real path and `CAYO_VM_MOUNTS`; `cayo-vm-hostile` mounts only its own exchange root. Any other command whose VM isn't running stops and names the command that starts it.
 
 - **Why VMs of its own.** A general-purpose runtime's VM usually sees your whole home (Docker Desktop shares `/Users` by default), and restricting it is a machine-wide setting other tools depend on. cayo's VMs see exactly their mounts, at the same paths, and nothing else. With colima's defaults on macOS (the `vz` VM type, virtiofs mounts), **the host enforces read-only**: checked on colima 0.10.3 (Lima 2.2.1), root inside the VM could neither write to a read-only mount, nor after remounting it read-write, nor after mounting the share again by its tag.
-- **Your default Docker context stays yours.** `cayo vm start` passes `--activate=false`, which the VM's profile remembers; the commands select a VM explicitly (`docker --context colima-cayo`).
-- **Changing mounts**: edit `config`, then `cayo vm stop cayo` and `cayo vm start cayo`. A running VM keeps the mounts it started with.
-- **Lifecycle.** VMs don't start by themselves after a reboot: `cayo vm start <vm>`, which brings the guests in it back as they were, except the ones you stopped with `cayo stop` (Docker's `unless-stopped` policy). A VM's configuration is in `~/.colima/<vm>/`, its Docker data (images, and every guest's home volume: repos, the agent's login) in a sparse disk under `~/.colima/_lima/_disks/`, the downloaded VM image in `~/Library/Caches/colima` (on macOS). `cayo vm stop` frees the VM's memory and keeps everything; `cayo vm delete` removes it after two confirmations, with `--data`: a plain `colima delete` keeps the data disk, and a VM created later with the same name gets it back, guests' volumes included. `cayo-hostile` is meant to be disposable: start it for a hostile task, delete it when its guests are gone.
+- **Your default Docker context stays yours.** `cayo vm start` passes `--activate=false`, which the VM's profile remembers; the commands select a VM explicitly (`docker --context colima-cayo-vm-trusted`).
+- **Changing mounts**: edit `config`, then `cayo vm stop trusted` and `cayo vm start trusted`. A running VM keeps the mounts it started with.
+- **Lifecycle.** VMs don't start by themselves after a reboot: `cayo vm start <vm>`, which brings the guests in it back as they were, except the ones you stopped with `cayo stop` (Docker's `unless-stopped` policy). A VM's configuration is in `~/.colima/<vm>/`, its Docker data (images, and every guest's home volume: repos, the agent's login) in a sparse disk under `~/.colima/_lima/_disks/`, the downloaded VM image in `~/Library/Caches/colima` (on macOS). `cayo vm stop` frees the VM's memory and keeps everything; `cayo vm delete` removes it after two confirmations, with `--data`: a plain `colima delete` keeps the data disk, and a VM created later with the same name gets it back, guests' volumes included. `cayo-vm-hostile` is meant to be disposable: start it for a hostile task, delete it when its guests are gone.
 - **Never** give a guest the runtime's control socket, `privileged: true`, host networking, or the host PID namespace: any of these hands it its VM, and everything the VM mounts.
 
 ### Guests
@@ -210,7 +210,7 @@ Set the terminal's read to deny in any case: it is the second lock if the tmux o
 ```sh
 git clone git@git.example.com:org/shop-app.git ~/src-clean/shop-app
 cd ~/src-clean/shop-app
-git remote add cayo 'ext::docker --context colima-cayo exec -i cayo-guest-shop %S /home/cayo/src/shop-app'
+git remote add cayo 'ext::docker --context colima-cayo-vm-trusted exec -i cayo-guest-shop %S /home/cayo/src/shop-app'
 git config protocol.ext.allow user
 git config transfer.fsckObjects true
 git config remote.cayo.tagOpt --no-tags
@@ -238,7 +238,7 @@ Deploying runs guest-written code with your privileges; the guarantee is that wh
 - Run each project's compose from its clean clone at a reviewed commit, so review covers its mounts, privileges and build contexts, in the guest's VM and on the guest's network only, with an override (`examples/override.yml`) that also drops published ports and raw sockets:
 
   ```sh
-  docker --context colima-cayo compose -f docker-compose.yml -f ~/.cayo/overrides/shop-app.yml up -d
+  docker --context colima-cayo-vm-trusted compose -f docker-compose.yml -f ~/.cayo/overrides/shop-app.yml up -d
   ```
 
   Checked with Compose 5.5: a service defined with two networks and a published port came up on the guest's network only, with none published. Create the guest first: it creates the network. Files the compose file bind-mounts from the clean clone must be visible in the VM: add the clean clones to `CAYO_VM_MOUNTS`.
@@ -269,16 +269,16 @@ Deploying runs guest-written code with your privileges; the guarantee is that wh
 
 Checked on colima 0.10.3 for all three profile shapes across both VMs, including a negative run (an `allowed-url` off the list fails). The rest is manual:
 
-- What each VM sees of the host: `colima ssh -p cayo -- mount | grep virtiofs` lists exactly the configured mounts, writable only the exchange root.
+- What each VM sees of the host: `colima ssh -p cayo-vm-trusted -- mount | grep virtiofs` lists exactly the configured mounts, writable only the exchange root.
 - `git push` to upstream from a guest is refused by the server.
 - An HTTP dev service in `CAYO_NO_PROXY` answers by name; a port forwarded with `cayo port` answers on the host.
-- Dev-service containers have no route out: `docker --context colima-cayo compose exec` into one and try an external address and `192.168.5.2`.
+- Dev-service containers have no route out: `docker --context colima-cayo-vm-trusted compose exec` into one and try an external address and `192.168.5.2`.
 - Loopback listeners on the host are known and acceptable.
 - Guests can't reach the clipboard (Terminal): in tmux, `tmux show -s set-clipboard` says `external` or `off`; then, in a guest, `printf '\033]52;c;%s\a' "$(printf probe | base64)"` leaves your clipboard as it was.
 
 ## Tests
 
-`test/run` exercises every guest command against the running `cayo` VM (and the hostile profiles, when `cayo-hostile` runs too): it creates guests named `selftest.a` and `selftest_a`, checks them and removes them, in about fifteen seconds. It uses a configuration directory of its own (`CAYO_DIR`, which stands in for `~/.cayo`), so your settings, image layers and guests aren't involved. It runs [shellcheck](https://www.shellcheck.net) first, if installed.
+`test/run` exercises every guest command against the running `cayo-vm-trusted` (and the hostile profiles, when `cayo-vm-hostile` runs too): it creates guests named `selftest.a` and `selftest_a`, checks them and removes them, in about fifteen seconds. It uses a configuration directory of its own (`CAYO_DIR`, which stands in for `~/.cayo`), so your settings, image layers and guests aren't involved. It runs [shellcheck](https://www.shellcheck.net) first, if installed.
 
 ## Other platforms
 
