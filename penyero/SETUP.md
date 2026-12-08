@@ -140,9 +140,9 @@ choice matters:
 ## 6. Resources (privileged side)
 
 Resource executables are the human's, written to the contract and the three properties in
-SPEC.md §8. The repository will carry complete, tested examples under `examples/resources/`, to
-copy into `~/.penyero/resources/` and adapt; the two below are for the resources in
-SPEC.md's example configuration.
+SPEC.md §8. The repository will carry complete, tested examples under
+`penyero/examples/resources/`, to copy into `~/.penyero/resources/` and adapt; the two below are
+for the resources in SPEC.md's example configuration.
 
 **These two are sketches, not yet safe to use.** They show the shape; they get written properly,
 in Python with real argument parsing (SPEC.md §8), and tested, in the core-loop iteration
