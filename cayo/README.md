@@ -76,7 +76,7 @@ The checkout holds the tool; `~/.cayo` holds yours. `examples/` has a template f
 
 ```
 cayo ls                                     the guests, with the VM and state of each
-cayo new    <profile> <name>                create the guest cayo-<profile>-<name>
+cayo new    <profile> <name>                create the guest <name>, of that profile
 cayo rm     <profile> <name>                remove it, after asking: its network, sidecars,
                                             home volume and allow-list
 cayo recreate <profile> <name>              recreate it from the current images, keeping its
@@ -96,7 +96,9 @@ cayo vm start|stop|delete <vm>              create or start a VM (cayo, cayo-hos
                                             mounts; stop it; delete it with all its data
 ```
 
-Guest names are letters, digits, `.` and `_`: no `-`, since cayo names a guest's network, volume and sidecars by appending to the container's name.
+Guest names are letters, digits, `.` and `_`: no `-`, since cayo names a guest's network, volume and sidecars by appending to the container's name, `cayo-guest-<name>`. A name is one guest in its VM, whatever its profile: `shop` can't be both a `trusted` and a `public` guest.
+
+A guest keeps the profile it was created with (a label on its container and on its home volume), and every command names it again. One that names another is refused, `cayo exec public shop` on a `trusted` guest for one, so a script or a broker set up for one profile never reaches a guest of another.
 
 `cayo rm` asks first: the home volume is the only copy of whatever in the guest was never fetched or pushed. The guest's allow-list goes with it, so a later guest of the same name starts from the default; its exchange directory is removed only if empty.
 
@@ -105,7 +107,7 @@ Guest names are letters, digits, `.` and `_`: no `-`, since cayo names a guest's
 ```
 host                                          colima VM cayo (trusted, public guests)
 ┌─────────────────────────────────────────┐   ┌──────────────────────────────────┐
-│ terminal + tmux                         │   │ guest cayo-trusted-shop          │
+│ terminal + tmux                         │   │ guest shop (cayo-guest-shop)     │
 │   panes: cayo exec … (docker exec -it)  │──▶│   editor + LSP, agent, tests,    │
 │ your secrets and credentials            │   │   dev servers                    │
 │ ~/.cayo (config, allow-lists)           │   │   repos in a volume              │
@@ -156,7 +158,7 @@ host                                          colima VM cayo (trusted, public gu
 - Two modes: `allowlist` (`trusted`, `public`) allows only listed hostnames; `public` (`hostile-web`) allows any public address. `hostile-sample` has no network.
 - No TLS interception: the proxy sees hostnames, not contents.
 
-The proxy is Squid, from Debian's package: cayo builds the sidecars' image itself (`egress/Dockerfile`, Squid and socat on the same Debian base as the guests), so what sits between a guest and the network comes from the one source the guests already trust, not from a third party's image. cayo copies its configuration (`egress/` in the checkout) and the guest's allow-list (`~/.cayo/egress/cayo-<profile>-<name>.txt`: one hostname per line, a leading dot for subdomains too, `#` for comments) into it when it starts it, and again on `cayo reload`, so no VM mounts them and nothing in a guest or a VM can change them. A new guest's list is a copy of `~/.cayo/egress/default.txt` if you keep one (the hosts your `guest-init` needs, say), or else empty: Squid warns about the empty ACL and refuses everything.
+The proxy is Squid, from Debian's package: cayo builds the sidecars' image itself (`egress/Dockerfile`, Squid and socat on the same Debian base as the guests), so what sits between a guest and the network comes from the one source the guests already trust, not from a third party's image. cayo copies its configuration (`egress/` in the checkout) and the guest's allow-list (`~/.cayo/egress/cayo-guest-<name>.txt`: one hostname per line, a leading dot for subdomains too, `#` for comments) into it when it starts it, and again on `cayo reload`, so no VM mounts them and nothing in a guest or a VM can change them. A new guest's list is a copy of `~/.cayo/egress/default.txt` if you keep one (the hosts your `guest-init` needs, say), or else empty: Squid warns about the empty ACL and refuses everything.
 
 Allowing a host, with the guest running:
 
@@ -208,7 +210,7 @@ Set the terminal's read to deny in any case: it is the second lock if the tmux o
 ```sh
 git clone git@git.example.com:org/shop-app.git ~/src-clean/shop-app
 cd ~/src-clean/shop-app
-git remote add cayo 'ext::docker --context colima-cayo exec -i cayo-trusted-shop %S /home/cayo/src/shop-app'
+git remote add cayo 'ext::docker --context colima-cayo exec -i cayo-guest-shop %S /home/cayo/src/shop-app'
 git config protocol.ext.allow user
 git config transfer.fsckObjects true
 git config remote.cayo.tagOpt --no-tags

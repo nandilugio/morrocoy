@@ -33,8 +33,8 @@ mkdir -p "$CAYO_DIR/egress"
 echo example.org > "$CAYO_DIR/egress/default.txt"
 echo 'echo "$CAYO_PROFILE $CAYO_NAME $CAYO_INIT_WORD" > "$HOME/init-ran"' > "$CAYO_DIR/guest-init"
 remove_guests() {
-  for g in "trusted selftest.a" "trusted selftest_a" "public selftest.a" \
-           "hostile-web selftest.a" "hostile-sample selftest.a"; do
+  for g in "trusted selftest.a" "trusted selftest_a" "public selftest.c" \
+           "hostile-web selftest.a" "hostile-sample selftest.c"; do
     # shellcheck disable=SC2086 # profile and name
     echo y | "$cayo" rm $g >/dev/null 2>&1
   done
@@ -45,7 +45,7 @@ remove_guests   # what a run that was killed left behind
 
 vm=cayo
 in_vm info >/dev/null 2>&1 || { echo "test/run: VM cayo isn't running: cayo vm start cayo" >&2; exit 1; }
-a="cayo-trusted-selftest.a"; b="cayo-trusted-selftest_a"
+a="cayo-guest-selftest.a"; b="cayo-guest-selftest_a"
 
 # ---- new -------------------------------------------------------------------------------------
 check "new: creates a guest" env CAYO_INIT_WORD=hello CAYO_NO_PROXY=app-search "$cayo" new trusted selftest.a
@@ -55,6 +55,7 @@ check "new: the allow-list starts as default.txt" cmp -s "$CAYO_DIR/egress/defau
 is "new: guest-init ran in the guest, with its variables" "$(echo 'cat ~/init-ran' | "$cayo" exec trusted selftest.a sh)" "trusted selftest.a hello"
 is "ls: lists it, with its VM and state" "$("$cayo" ls 2>/dev/null | awk '$2 == "selftest.a" { print $1, $3, $4 }')" "trusted cayo running"
 refuses "new: refuses a name that is taken" "$cayo" new trusted selftest.a
+refuses "new: also for another profile" "$cayo" new public selftest.a
 check "new: a second guest, with a look-alike name" "$cayo" new trusted selftest_a
 
 # ---- verify, egress --------------------------------------------------------------------------
@@ -75,6 +76,7 @@ serve
 is "port: the host reaches the guest's server" "$(curl -s -m 5 "http://127.0.0.1:$port/")" from-guest
 refuses "port: refuses a port already forwarded" "$cayo" port trusted selftest.a "$port:8000"
 is "exec: passes the terminal's COLORTERM" "$(echo 'echo $COLORTERM' | COLORTERM=truecolor "$cayo" exec trusted selftest.a sh)" truecolor
+refuses "exec: refuses the guest under another profile" "$cayo" exec public selftest.a true
 is "exec: works without a terminal" "$(echo 'echo piped' | "$cayo" exec trusted selftest.a sh)" piped
 
 # ---- stop, start -----------------------------------------------------------------------------
@@ -101,8 +103,8 @@ if in_vm image inspect cayo-public >/dev/null 2>&1; then
   echo "skip  new without its image (an image cayo-public exists)"
 else
   mkdir -p "$CAYO_DIR/image/public"; echo 'FROM cayo-base' > "$CAYO_DIR/image/public/Dockerfile"
-  refuses "new: refuses when the profile's image isn't built" "$cayo" new public selftest.a
-  refuses "new: and leaves nothing behind" in_vm network inspect cayo-public-selftest.a
+  refuses "new: refuses when the profile's image isn't built" "$cayo" new public selftest.c
+  refuses "new: and leaves nothing behind" in_vm network inspect cayo-guest-selftest.c
   rm -r "$CAYO_DIR/image"
 fi
 
@@ -118,15 +120,18 @@ refuses "rm: its empty exchange directory is gone" [ -e "$HOME/cayo-exchange/cay
 is "rm: the look-alike guest is untouched" "$(names --filter "label=cayo.guest=$b")" "$b $b-proxy "
 refuses "rm: refuses a guest that doesn't exist" sh -c "echo y | '$cayo' rm trusted selftest.a"
 echo y | "$cayo" rm trusted selftest_a >/dev/null 2>&1
+in_vm volume create --label cayo.profile=trusted cayo-guest-selftest.c-home >/dev/null
+refuses "new: refuses a home volume left by another profile's guest" "$cayo" new public selftest.c
+in_vm volume rm cayo-guest-selftest.c-home >/dev/null
 
 # ---- hostile profiles, when their VM runs ----------------------------------------------------
 vm="cayo-hostile"
 if in_vm info >/dev/null 2>&1; then
   check "hostile-web: new" env CAYO_INIT_WORD=secret "$cayo" new hostile-web selftest.a
-  refuses "hostile-web: guest-init never runs" in_vm exec cayo-hostile-web-selftest.a test -e /home/cayo/init-ran
+  refuses "hostile-web: guest-init never runs" in_vm exec cayo-guest-selftest.a test -e /home/cayo/init-ran
   check "hostile-web: verify passes" "$cayo" verify hostile-web selftest.a
-  check "hostile-sample: new" "$cayo" new hostile-sample selftest.a
-  check "hostile-sample: verify passes" "$cayo" verify hostile-sample selftest.a
+  check "hostile-sample: new" "$cayo" new hostile-sample selftest.c
+  check "hostile-sample: verify passes" "$cayo" verify hostile-sample selftest.c
 else
   echo "skip  hostile profiles (VM cayo-hostile isn't running: cayo vm start cayo-hostile)"
 fi

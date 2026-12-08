@@ -12,5 +12,5 @@ services:
     cap_drop: [NET_RAW]
 networks:
   cayo:
-    name: cayo-trusted-shop
+    name: cayo-guest-shop
     external: true

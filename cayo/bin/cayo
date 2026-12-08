@@ -1,7 +1,7 @@
 #!/bin/sh
 # cayo: isolated environments for AI agents and other untrusted work (README.md).
 #   cayo ls                                     the guests, with the VM and state of each
-#   cayo new    <profile> <name>                create the guest cayo-<profile>-<name>
+#   cayo new    <profile> <name>                create the guest <name>, of that profile
 #   cayo rm     <profile> <name>                remove it, after asking: its network, sidecars,
 #                                               home volume and allow-list
 #   cayo recreate <profile> <name>              recreate it from the current images, keeping its
@@ -20,7 +20,8 @@
 #   cayo vm start|stop|delete <vm>              create or start a VM (cayo, cayo-hostile) with its
 #                                               mounts; stop it; delete it with all its data
 # Profiles are trust levels: trusted, public, hostile-web, hostile-sample (README.md). Each one is
-# a container shape: which VM it runs in, what is mounted, and how it reaches the network.
+# a container shape: which VM it runs in, what is mounted, and how it reaches the network. A guest
+# keeps the one it was created with, and every command names it again: a wrong one is refused.
 set -eu
 
 usage() { sed -n '3,21p' "$0" | sed 's/^# \{0,1\}//' >&2; exit 64; }
@@ -123,7 +124,7 @@ guest_context() {
   # guest's network, volume and sidecars by appending to the container's name.
   printf '%s\n' "$name" | grep -Eqx '[A-Za-z0-9][A-Za-z0-9_.]*' \
     || die "guest names are letters, digits, '.' and '_', and don't start with '.' or '_': $name"
-  guest="cayo-$profile-$name"        # the container; also the prefix of its network and sidecars
+  guest="cayo-guest-$name"           # the container; also the prefix of its network and sidecars
   home_volume="$guest-home"
   case $profile in
     trusted|public)             vm=cayo;         egress=allowlist ;;
@@ -133,6 +134,13 @@ guest_context() {
   esac
   export DOCKER_CONTEXT="colima-$vm"
   docker info >/dev/null 2>&1 || die "VM $vm isn't running; start it with: cayo vm start $vm"
+  # The profile is no part of a guest's name, so a name is one guest in its VM, and the profile it
+  # was created with is recorded on its container and on its home volume. A command that names
+  # another is refused: nothing meant for a guest of one profile reaches a guest of another.
+  recorded=$(docker container inspect -f '{{index .Config.Labels "cayo.profile"}}' "$guest" 2>/dev/null) \
+    || recorded=$(docker volume inspect -f '{{index .Labels "cayo.profile"}}' "$home_volume" 2>/dev/null) \
+    || recorded=
+  [ -z "$recorded" ] || [ "$recorded" = "$profile" ] || die "$guest is a $recorded guest, not $profile"
   exchange_dir="$HOME/cayo-exchange/$vm/$guest"
   allow_list="$user_dir/egress/$guest.txt"
 }
@@ -239,7 +247,7 @@ new_guest() {
   fi
 
   # 2. Storage: the home volume and the per-guest exchange directory.
-  docker volume create "$home_volume" >/dev/null
+  docker volume create --label "cayo.profile=$profile" "$home_volume" >/dev/null
   mkdir -p "$exchange_dir"
 
   # 3. Network: none at all, or an internal network whose only way out is the proxy.
@@ -491,14 +499,13 @@ verify_new() {
   fi
 }
 
-# The guests of every running VM. A guest's profile is on its label; its name has no '-', so it
-# is what follows the container name's last one.
+# The guests of every running VM, each with the profile its label records.
 list_guests() {
   for vm in $vms; do
     docker --context "colima-$vm" info >/dev/null 2>&1 || { echo "cayo: VM $vm isn't running" >&2; continue; }
     docker --context "colima-$vm" ps -a --filter label=cayo.role=guest \
       --format '{{.Label "cayo.profile"}} {{.Names}} {{.State}}' \
-      | sed -n "s/^\([^ ]*\) [^ ]*-\([^- ]*\) \(.*\)\$/\1 \2 $vm \3/p"
+      | sed -n "s/^\([^ ]*\) cayo-guest-\([^ ]*\) \(.*\)\$/\1 \2 $vm \3/p"
   done | sort | awk 'BEGIN { printf "%-15s %-20s %-13s %s\n", "PROFILE", "NAME", "VM", "STATE" }
                      { printf "%-15s %-20s %-13s %s\n", $1, $2, $3, $4 }'
 }

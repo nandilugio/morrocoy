@@ -1,4 +1,4 @@
-# A guest's allow-list, ~/.cayo/egress/cayo-<profile>-<name>.txt (README.md, Egress). `cayo new`
+# A guest's allow-list, ~/.cayo/egress/cayo-guest-<name>.txt (README.md, Egress). `cayo new`
 # creates it from ~/.cayo/egress/default.txt, the hosts every new guest starts with, or from this
 # template, empty. One hostname per line; a leading dot also matches subdomains (.example.com).
 # Start as empty as the work allows and add hosts as the proxy refuses them (`cayo denied`):
