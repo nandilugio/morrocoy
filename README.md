@@ -181,7 +181,7 @@ Docker copies the image's home into a guest's volume only once, when the volume 
 
 ### Terminal
 
-A window per guest with the editor, the agent and a shell is three `tmux split-window "cayo exec <profile> <name> …"` lines. `docker exec -it` allocates a terminal inside the guest; your pane only relays bytes, so no terminal device is shared with the guest. The terminal's `TERM` needs its terminfo in the image; `cayo new` sets `xterm-256color`.
+A window per guest with the editor, the agent and a shell is three `tmux split-window "cayo exec <profile> <name> …"` lines. `docker exec -it` allocates a terminal inside the guest; your pane only relays bytes, so no terminal device is shared with the guest. The terminal's `TERM` needs its terminfo in the image; `cayo new` sets `xterm-256color`. `cayo exec` passes your terminal's `COLORTERM` along, so programs in the guest use 24-bit colour where your terminal has it.
 
 **Guests stay out of your clipboard, and that part is your terminal's job.** Everything a guest prints reaches your terminal, and one escape sequence (OSC 52) asks a terminal to set the system clipboard or to send it back. A guest that can set it swaps what you are about to paste: into a host shell, an ssh session, an approval prompt. One that can read it gets whatever you copied last, a password included. cayo doesn't filter the stream, so what stands between a guest and the clipboard is your configuration, which `cayo exec` can't see. The requirement: **something between the guest and the clipboard drops OSC 52, in both directions.** Either of these meets it:
 

@@ -32,16 +32,16 @@ CAYO_DIR=$(mktemp -d); export CAYO_DIR
 mkdir -p "$CAYO_DIR/egress"
 echo example.org > "$CAYO_DIR/egress/default.txt"
 echo 'echo "$CAYO_PROFILE $CAYO_NAME $CAYO_INIT_WORD" > "$HOME/init-ran"' > "$CAYO_DIR/guest-init"
-cleanup() {
+remove_guests() {
   for g in "trusted selftest.a" "trusted selftest_a" "public selftest.a" \
            "hostile-web selftest.a" "hostile-sample selftest.a"; do
     # shellcheck disable=SC2086 # profile and name
     echo y | "$cayo" rm $g >/dev/null 2>&1
   done
-  rm -rf "$CAYO_DIR"
 }
-trap cleanup EXIT
-trap 'exit 1' INT TERM
+trap 'remove_guests; rm -rf "$CAYO_DIR"' EXIT
+trap 'exit 1' INT TERM HUP PIPE
+remove_guests   # what a run that was killed left behind
 
 vm=cayo
 in_vm info >/dev/null 2>&1 || { echo "test/run: VM cayo isn't running: cayo vm start cayo" >&2; exit 1; }
@@ -72,6 +72,7 @@ serve() { in_vm exec -d "$a" perl -MIO::Socket::INET -e "$listen"; sleep 1; }
 serve
 is "port: the host reaches the guest's server" "$(curl -s -m 5 "http://127.0.0.1:$port/")" from-guest
 refuses "port: refuses a port already forwarded" "$cayo" port trusted selftest.a "$port:8000"
+is "exec: passes the terminal's COLORTERM" "$(echo 'echo $COLORTERM' | COLORTERM=truecolor "$cayo" exec trusted selftest.a sh)" truecolor
 is "exec: works without a terminal" "$(echo 'echo piped' | "$cayo" exec trusted selftest.a sh)" piped
 
 # ---- stop, start -----------------------------------------------------------------------------

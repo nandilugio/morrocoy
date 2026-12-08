@@ -366,11 +366,12 @@ recreate_guest() {
 }
 
 # Without a command: a login shell, the one the image records for the user (bash in the base; your
-# layer may change it).
+# layer may change it). COLORTERM comes along when the calling terminal sets it: it is how programs
+# learn the terminal shows 24-bit colour, and without it an editor falls back to 256.
 enter_guest() {
   [ $# -gt 0 ] || set -- sh -c 'exec "$(getent passwd cayo | cut -d: -f7)" -l'
   if [ -t 0 ]; then tty=-it; else tty=-i; fi   # no terminal when piped to
-  exec docker exec "$tty" -w /home/cayo/src "$guest" "$@"
+  exec docker exec "$tty" -e COLORTERM -w /home/cayo/src "$guest" "$@"
 }
 
 verify_guest() {
