@@ -1,6 +1,6 @@
 #!/bin/sh
 # cayo: isolated environments for AI agents and other untrusted work (README.md).
-#   cayo ls                                     the guests, with the VM and state of each
+#   cayo ls                                     the VMs, and the guests in each, with their state
 #   cayo new    <profile> <name>                create the guest <name>, of that profile
 #   cayo rm     <profile> <name>                remove it, after asking: its network, sidecars,
 #                                               home volume and allow-list
@@ -499,15 +499,17 @@ verify_new() {
   fi
 }
 
-# The guests of every running VM, each with the profile its label records.
+# The VMs with their state, and under each running one its guests: profile, name and state, the
+# first two as the commands take them.
 list_guests() {
   for vm in $vms; do
-    docker --context "colima-$vm" info >/dev/null 2>&1 || { echo "cayo: VM $vm isn't running" >&2; continue; }
+    if docker --context "colima-$vm" info >/dev/null 2>&1; then echo "$vm  running"
+    else echo "$vm  not running"; continue; fi
     docker --context "colima-$vm" ps -a --filter label=cayo.role=guest \
-      --format '{{.Label "cayo.profile"}} {{.Names}} {{.State}}' \
-      | sed -n "s/^\([^ ]*\) cayo-guest-\([^ ]*\) \(.*\)\$/\1 \2 $vm \3/p"
-  done | sort | awk 'BEGIN { printf "%-15s %-20s %-16s %s\n", "PROFILE", "NAME", "VM", "STATE" }
-                     { printf "%-15s %-20s %-16s %s\n", $1, $2, $3, $4 }'
+      --format '{{.Label "cayo.profile"}} {{.Names}} {{.State}}' | sort \
+      | sed -n 's/^\([^ ]*\) cayo-guest-\([^ ]*\) \(.*\)$/\1 \2 \3/p' \
+      | awk '{ printf "  %-15s %-20s %s\n", $1, $2, $3 }'
+  done
 }
 
 # ---- Dispatch --------------------------------------------------------------------------------

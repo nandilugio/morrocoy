@@ -75,7 +75,7 @@ The checkout holds the tool; `~/.cayo` holds yours. `examples/` has a template f
 ## Commands
 
 ```
-cayo ls                                     the guests, with the VM and state of each
+cayo ls                                     the VMs, and the guests in each, with their state
 cayo new    <profile> <name>                create the guest <name>, of that profile
 cayo rm     <profile> <name>                remove it, after asking: its network, sidecars,
                                             home volume and allow-list
