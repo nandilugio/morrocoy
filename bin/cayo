@@ -27,7 +27,7 @@ usage() { sed -n '3,21p' "$0" | sed 's/^# \{0,1\}//' >&2; exit 64; }
 die() { echo "cayo: $*" >&2; exit 1; }
 vms="cayo cayo-hostile"
 
-# The checkout holds the tool (this script, cayo-verify, the Dockerfiles, the proxies'
+# The checkout holds the tool (this script, the Dockerfiles, the proxies'
 # configuration); ~/.cayo holds the user's files: config, guest-init, image/, egress/ allow-lists.
 bin=$(dirname "$(readlink -f "$0")")
 root=$(cd "$bin/.." && pwd)
@@ -376,10 +376,109 @@ enter_guest() {
   exec docker exec "$tty" -e COLORTERM -w /home/cayo/src "$guest" "$@"
 }
 
-verify_guest() {
-  dotfiles_mount=; [ -z "$(guest_dotfiles)" ] || dotfiles_mount=$CAYO_DOTFILES_MOUNT
-  CAYO_GUEST_DOTFILES=$dotfiles_mount "$bin/cayo-verify" "$profile" "$name" "$@"
+# ---- Verification -----------------------------------------------------------------------------
+
+# verify [allowed-url]: check the guest against README.md's checklist. The container's shape is
+# checked from the host with docker inspect. The rest runs inside the guest, from a script piped
+# to its shell: the host only reads what it prints. allowed-url is a URL the guest's allow-list
+# should let through; without it, that check is skipped. Fails if any check does. The checklist's
+# manual items (the VM's mounts, a dev server on a forwarded port, git push being refused) stay
+# manual. A subshell without -e: a failing check is reported and counted, not fatal.
+verify_guest() (
+  set +e
+  docker inspect "$guest" >/dev/null 2>&1 || die "no guest $guest"
+  allowed=${1:-}
+  dotfiles=; [ -z "$(guest_dotfiles)" ] || dotfiles=$CAYO_DOTFILES_MOUNT   # where the guest sees them
+  fails=0
+  host_address=192.168.5.2           # the host, as containers in colima's VMs reach it
+
+  result() { if [ "$1" -eq 0 ]; then echo "ok    $2"; else echo "FAIL  $2"; fails=$((fails + 1)); fi; }
+  inspect() { docker inspect -f "$1" "$guest"; }
+
+  # The container's shape.
+  [ "$(inspect '{{.HostConfig.Privileged}}')" = false ]; result $? "not privileged"
+  inspect '{{json .HostConfig.CapDrop}}' | grep -q '"ALL"'; result $? "all capabilities dropped"
+  inspect '{{json .HostConfig.SecurityOpt}}' | grep -q 'no-new-privileges:true'; result $? "no-new-privileges"
+  [ "$(inspect '{{.HostConfig.PidMode}}')" != host ]; result $? "own PID namespace"
+  # shellcheck disable=SC2251 # the status is what result reports
+  ! inspect '{{range .Mounts}}{{.Source}} {{end}}' | grep -q 'docker.sock'; result $? "no runtime socket mounted"
+  mounts=$(inspect '{{range .Mounts}}{{.Destination}} {{end}}')
+  expected="/home/cayo /home/cayo/exchange${dotfiles:+ $dotfiles}"
+  [ "$(echo "$mounts" | tr ' ' '\n' | grep . | sort | tr '\n' ' ')" = \
+    "$(echo "$expected" | tr ' ' '\n' | sort | tr '\n' ' ')" ]; result $? "mounts are exactly: $expected"
+  networks=$(inspect '{{range $k, $v := .NetworkSettings.Networks}}{{$k}} {{end}}')
+  case $profile in
+    hostile-sample) [ "$networks" = "none " ]; result $? "no network" ;;
+    *) [ "$networks" = "$guest " ]; result $? "only on its internal network ($guest)" ;;
+  esac
+  if [ -n "$dotfiles" ]; then
+    [ "$(inspect "{{range .Mounts}}{{if eq .Destination \"$dotfiles\"}}{{.RW}}{{end}}{{end}}")" = false ]
+    result $? "dotfiles mounted read-only"
+  fi
+
+  # Its sidecars are on a network with a route out: they must not pass packets on.
+  for sidecar in $(docker ps --filter "label=cayo.guest=$guest" --format '{{.Names}}' | grep -vxF "$guest"); do
+    [ "$(docker exec "$sidecar" cat /proc/sys/net/ipv4/ip_forward)" = 0 ]; result $? "$sidecar doesn't forward packets"
+  done
+
+  # Everything else, from inside the guest.
+  others=$(docker ps -a --filter label=cayo.guest --format '{{.Names}} {{.Label "cayo.guest"}}' \
+    | awk -v own="$guest" '$2 != own { printf "%s ", $1 }')                 # not its own sidecars
+  guest_checks() { cat <<'EOF'
+result() { if [ "$1" -eq 0 ]; then echo "ok    $2"; else echo "FAIL  $2"; fi; }
+quietly() { "$@" >/dev/null 2>&1; }
+# The proxy's answer, not just a failure: a network that blocks the host would also fail.
+connect_code() { curl -s -m 10 -o /dev/null -w '%{http_connect}' "$1"; }  # HTTPS, through CONNECT
+http_code() { curl -s -m 10 -o /dev/null -w '%{http_code}' "$1"; }
+# Whether the proxy let a URL through: the CONNECT succeeded (HTTPS), or a plain-HTTP answer came
+# from somewhere other than the proxy's refusal. What the site answers (a 404 to GET /) is not
+# the question.
+passed() {
+  case $(curl -s -m 15 -o /dev/null -w '%{http_connect} %{http_code}' "$1") in
+    "200 "*) return 0 ;; "000 000"|"000 403") return 1 ;; "000 "*) return 0 ;; *) return 1 ;;
+  esac
 }
+
+[ -z "$(find / \( -path /proc -o -path /sys \) -prune -o -type s \( -name docker.sock -o \
+  -name containerd.sock -o -name podman.sock -o -name cri-dockerd.sock \) -print 2>/dev/null)" ]
+result $? "no container runtime socket"
+
+if [ "$PROFILE" = hostile-sample ]; then
+  [ "$(wc -l < /proc/net/route)" -le 1 ]; result $? "no routes"
+  ! quietly curl -fsS -m 5 https://1.1.1.1; result $? "no connection to the internet"
+  exit 0
+fi
+
+if [ -n "$DOTFILES" ]; then
+  [ -n "$(ls -A "$DOTFILES")" ]; result $? "dotfiles present (an empty mount means the VM lacks it)"
+  ! quietly touch "$DOTFILES/.cayo-verify"; result $? "dotfiles not writable"
+fi
+case $PROFILE in
+  trusted|public)
+    # A name no allow-list can hold: .invalid is reserved, and never resolves.
+    [ "$(connect_code https://off-the-list.invalid)" = 403 ]; result $? "the proxy refuses a host off the allow-list"
+    if [ -n "$ALLOWED" ]; then
+      passed "$ALLOWED"; result $? "the proxy lets an allow-listed URL through ($ALLOWED)"
+    fi ;;
+  hostile-web)
+    passed https://example.org; result $? "the public internet works" ;;
+esac
+! quietly getent hosts example.com; result $? "external names don't resolve in the guest"
+[ "$(http_code "http://$HOST_ADDRESS")" = 403 ]; result $? "the proxy refuses the host ($HOST_ADDRESS)"
+[ "$(http_code http://10.0.0.1)" = 403 ]; result $? "the proxy refuses a private address"
+! quietly curl -fsS -m 5 --noproxy '*' "http://$HOST_ADDRESS"; result $? "no route to the host around the proxy"
+! quietly curl -fsS -m 5 --noproxy '*' https://1.1.1.1; result $? "no route out around the proxy"
+for o in $OTHERS; do
+  ! quietly getent hosts "$o"; result $? "another guest's container doesn't resolve ($o)"
+done
+EOF
+  }
+  out=$(guest_checks | docker exec -i -e PROFILE="$profile" -e ALLOWED="$allowed" -e OTHERS="$others" \
+    -e HOST_ADDRESS="$host_address" -e DOTFILES="$dotfiles" "$guest" sh -s)
+  echo "$out"
+  fails=$((fails + $(echo "$out" | grep -c '^FAIL' || true)))
+  [ "$fails" -eq 0 ] || { echo "$fails check(s) failed" >&2; exit 1; }
+)
 
 # The checks, run on a guest that was just made: that is when a wrong shape would come in (a bug
 # here, a change in Docker or colima). Only what fails is shown.
