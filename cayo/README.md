@@ -210,7 +210,7 @@ Set the terminal's read to deny in any case: it is the second lock if the tmux o
 ```sh
 git clone git@git.example.com:org/shop-app.git ~/src-clean/shop-app
 cd ~/src-clean/shop-app
-git remote add cayo 'ext::docker --context colima-cayo-vm-trusted exec -i cayo-guest-shop %S /home/cayo/src/shop-app'
+git remote add cayo 'ext::cayo exec trusted shop %S /home/cayo/src/shop-app'
 git config protocol.ext.allow user
 git config transfer.fsckObjects true
 git config remote.cayo.tagOpt --no-tags
