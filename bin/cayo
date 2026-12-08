@@ -364,6 +364,7 @@ recreate_guest() {
   remove_containers
   new_guest
   for port in $ports; do forward_port "$port"; done
+  verify_new
 }
 
 # Without a command: a login shell, the one the image records for the user (bash in the base; your
@@ -377,7 +378,18 @@ enter_guest() {
 
 verify_guest() {
   dotfiles_mount=; [ -z "$(guest_dotfiles)" ] || dotfiles_mount=$CAYO_DOTFILES_MOUNT
-  CAYO_GUEST_DOTFILES=$dotfiles_mount exec "$bin/cayo-verify" "$profile" "$name" "$@"
+  CAYO_GUEST_DOTFILES=$dotfiles_mount "$bin/cayo-verify" "$profile" "$name" "$@"
+}
+
+# The checks, run on a guest that was just made: that is when a wrong shape would come in (a bug
+# here, a change in Docker or colima). Only what fails is shown.
+verify_new() {
+  if checks=$(verify_guest 2>&1); then
+    echo "cayo: $guest passes its $(printf '%s\n' "$checks" | grep -c '^ok') checks"
+  else
+    printf '%s\n' "$checks" | grep -v '^ok' >&2
+    die "$guest is created, but fails its checks: don't use it as it is"
+  fi
 }
 
 # The guests of every running VM. A guest's name has no '-', so it is what follows the last one.
@@ -402,7 +414,7 @@ case $command in
     [ $# -ge 2 ] || usage
     guest_context "$1" "$2"; shift 2
     case $command in
-      new)      require_free; require_images; new_guest; guest_init ;;
+      new)      require_free; require_images; new_guest; guest_init; verify_new ;;
       rm)       remove_guest ;;
       recreate) recreate_guest ;;
       stop)     stop_guest ;;
