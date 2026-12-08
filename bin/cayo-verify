@@ -77,7 +77,8 @@ if [ -n "$DOTFILES" ]; then
 fi
 case $PROFILE in
   trusted|public)
-    [ "$(connect_code https://example.com)" = 403 ]; result $? "the proxy refuses a host off the allow-list"
+    # A name no allow-list can hold: .invalid is reserved, and never resolves.
+    [ "$(connect_code https://off-the-list.invalid)" = 403 ]; result $? "the proxy refuses a host off the allow-list"
     if [ -n "$ALLOWED" ]; then
       passed "$ALLOWED"; result $? "the proxy lets an allow-listed URL through ($ALLOWED)"
     fi ;;
