@@ -464,7 +464,9 @@ release? [y]es [n]o(+msg) [v]iew [e]dit/redact [r]unning [?]
   the human continues with a key that decides nothing (Enter). Otherwise the agent, which chooses
   when to cancel, would choose the moment another request appears under a key meant for this
   one. A request withdrawn while it waits behind the active prompt just gets an entry. Keys typed
-  before a prompt is drawn are discarded, so each key answers a prompt that was on screen. In a
+  before a prompt is drawn are discarded, so each key answers a prompt that was on screen. Pasted
+  text is discarded too, wherever a single key decides: a paste is not a decision, and the
+  clipboard may hold text a guest put there. In a
   front end that lists requests, a decision applies to the request in focus, and the focus never
   moves by itself.
 - **Everything that runs is shown.** Requests that need no confirmation, results released

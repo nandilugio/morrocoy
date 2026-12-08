@@ -77,7 +77,7 @@ tmux split-window "penyero serve trusted shop"
   `set -g bell-action other` make tmux flag the window.
 - The broker's connection to the guest has no terminal (it starts `guest_exec` detached,
   DESIGN.md §3), and the pane shows agent-written text escaped (SPEC.md §7). cayo's README
-  covers the terminal itself, clipboard reads denied included.
+  covers the terminal itself, and what keeps guests out of the clipboard.
 
 ## 5. Review tools (privileged side)
 
