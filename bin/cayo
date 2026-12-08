@@ -1,5 +1,6 @@
 #!/bin/sh
 # cayo: isolated environments for AI agents and other untrusted work (README.md).
+#   cayo ls                                     the guests, with the VM and state of each
 #   cayo new    <profile> <name>                create the guest cayo-<profile>-<name>
 #   cayo rm     <profile> <name>                remove it, after asking: its network, sidecars,
 #                                               home volume and allow-list
@@ -22,7 +23,7 @@
 # a container shape: which VM it runs in, what is mounted, and how it reaches the network.
 set -eu
 
-usage() { sed -n '3,20p' "$0" | sed 's/^# \{0,1\}//' >&2; exit 64; }
+usage() { sed -n '3,21p' "$0" | sed 's/^# \{0,1\}//' >&2; exit 64; }
 die() { echo "cayo: $*" >&2; exit 1; }
 vms="cayo cayo-hostile"
 
@@ -379,12 +380,23 @@ verify_guest() {
   CAYO_GUEST_DOTFILES=$dotfiles_mount exec "$bin/cayo-verify" "$profile" "$name" "$@"
 }
 
+# The guests of every running VM. A guest's name has no '-', so it is what follows the last one.
+list_guests() {
+  for vm in $vms; do
+    docker --context "colima-$vm" info >/dev/null 2>&1 || { echo "cayo: VM $vm isn't running" >&2; continue; }
+    docker --context "colima-$vm" ps -a --filter label=cayo.role=guest --format '{{.Names}} {{.State}}' \
+      | sed -n "s/^cayo-\(.*\)-\([^-]*\) \(.*\)\$/\1 \2 $vm \3/p"
+  done | sort | awk 'BEGIN { printf "%-15s %-20s %-13s %s\n", "PROFILE", "NAME", "VM", "STATE" }
+                     { printf "%-15s %-20s %-13s %s\n", $1, $2, $3, $4 }'
+}
+
 # ---- Dispatch --------------------------------------------------------------------------------
 
 [ $# -ge 1 ] || usage
 command=$1; shift
 case $command in
   vm)     vm_command "$@" ;;
+  ls)     list_guests ;;
   build)  build_command ;;
   new|rm|recreate|stop|start|exec|port|reload|denied|allow|verify)
     [ $# -ge 2 ] || usage
