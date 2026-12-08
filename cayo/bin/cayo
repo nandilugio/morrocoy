@@ -260,7 +260,7 @@ new_guest() {
   # `cayo stop` stopped them.
   # shellcheck disable=SC2086 # $network and $mounts are lists of options
   docker run -d --name "$guest" --hostname "$guest" --init --restart unless-stopped \
-    --label "cayo.guest=$guest" --label cayo.role=guest \
+    --label "cayo.guest=$guest" --label cayo.role=guest --label "cayo.profile=$profile" \
     --cap-drop ALL --security-opt no-new-privileges:true \
     -e TERM=xterm-256color $network $mounts \
     "$(guest_image "$profile")" sleep infinity >/dev/null
@@ -491,12 +491,14 @@ verify_new() {
   fi
 }
 
-# The guests of every running VM. A guest's name has no '-', so it is what follows the last one.
+# The guests of every running VM. A guest's profile is on its label; its name has no '-', so it
+# is what follows the container name's last one.
 list_guests() {
   for vm in $vms; do
     docker --context "colima-$vm" info >/dev/null 2>&1 || { echo "cayo: VM $vm isn't running" >&2; continue; }
-    docker --context "colima-$vm" ps -a --filter label=cayo.role=guest --format '{{.Names}} {{.State}}' \
-      | sed -n "s/^cayo-\(.*\)-\([^-]*\) \(.*\)\$/\1 \2 $vm \3/p"
+    docker --context "colima-$vm" ps -a --filter label=cayo.role=guest \
+      --format '{{.Label "cayo.profile"}} {{.Names}} {{.State}}' \
+      | sed -n "s/^\([^ ]*\) [^ ]*-\([^- ]*\) \(.*\)\$/\1 \2 $vm \3/p"
   done | sort | awk 'BEGIN { printf "%-15s %-20s %-13s %s\n", "PROFILE", "NAME", "VM", "STATE" }
                      { printf "%-15s %-20s %-13s %s\n", $1, $2, $3, $4 }'
 }
