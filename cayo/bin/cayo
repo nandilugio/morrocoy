@@ -38,6 +38,8 @@ user_dir=${CAYO_DIR:-$HOME/.cayo}   # CAYO_DIR: another directory, as test/run u
 CAYO_DOTFILES="$user_dir/dotfiles"          # mounted read-only into trusted and public guests
 CAYO_DOTFILES_MOUNT=/home/cayo/.dotfiles    # where guests see it
 CAYO_VM_MOUNTS=                             # more host paths for cayo-vm-trusted, read-only
+CAYO_VM_TRUSTED_CPUS=4; CAYO_VM_TRUSTED_MEMORY=8   # each VM's size: CPUs, and memory in GiB
+CAYO_VM_HOSTILE_CPUS=2; CAYO_VM_HOSTILE_MEMORY=2
 CAYO_NO_PROXY=${CAYO_NO_PROXY:-}            # hosts a new guest reaches directly (its dev services)
 [ ! -f "$user_dir/config" ] || . "$user_dir/config"
 
@@ -55,20 +57,20 @@ guest_image() {
 }
 
 # The VMs. This is their one definition: what each mounts from the host, read-only unless marked
-# :w, and nothing else. The proxies' configuration is copied into them (start_proxy), so no VM
+# :w, and nothing else. Only their sizes are settings. The proxies' configuration is copied into them (start_proxy), so no VM
 # mounts it.
 vm_start() {
   vm=$1; exchange_root="$HOME/cayo-exchange/$vm"
   case $vm in
     cayo-vm-trusted)
-      set -- --cpus 4 --memory 8 --mount "$exchange_root:w"
+      set -- --cpus "$CAYO_VM_TRUSTED_CPUS" --memory "$CAYO_VM_TRUSTED_MEMORY" --mount "$exchange_root:w"
       dotfiles=$(dotfiles_path); [ -z "$dotfiles" ] || set -- "$@" --mount "$dotfiles"
       for path in $CAYO_VM_MOUNTS; do set -- "$@" --mount "$path"; done ;;
     cayo-vm-hostile)
-      set -- --cpus 2 --memory 2 --mount "$exchange_root:w" ;;
+      set -- --cpus "$CAYO_VM_HOSTILE_CPUS" --memory "$CAYO_VM_HOSTILE_MEMORY" --mount "$exchange_root:w" ;;
   esac
   if docker --context "colima-$vm" info >/dev/null 2>&1; then
-    echo "cayo: $vm is running; to change its mounts: cayo vm stop ${vm#cayo-vm-}, then start it again"
+    echo "cayo: $vm is running; to change its mounts or size: cayo vm stop ${vm#cayo-vm-}, then start it again"
   else
     mkdir -p "$exchange_root"
     # --activate=false: the machine's default Docker context stays what it was.

@@ -12,6 +12,13 @@
 # changing it.
 #CAYO_VM_MOUNTS="$HOME/src-clean"
 
+# Each VM's size: CPUs, and memory in GiB. These are the defaults. Restart the VM after changing
+# them.
+#CAYO_VM_TRUSTED_CPUS=4
+#CAYO_VM_TRUSTED_MEMORY=8
+#CAYO_VM_HOSTILE_CPUS=2
+#CAYO_VM_HOSTILE_MEMORY=2
+
 # Variables named CAYO_INIT_* are passed to ~/.cayo/guest-init, here or in the environment.
 #CAYO_INIT_GIT_NAME="Your Name"
 
