@@ -1,7 +1,7 @@
 # penyero — reference setup (draft)
 
 Status: draft. This describes **one** way to deploy penyero: on
-[cayo](https://github.com/nandilugio/cayo), which provides the isolated workspaces (guests in
+[cayo](../cayo/README.md), which provides the isolated workspaces (guests in
 dedicated colima VMs, egress through allow-list proxies, the git review flow), with penyero's own
 pieces around it. penyero itself does not depend on cayo; it only needs the deployment contract in
 [SPEC.md §4](SPEC.md#4-deployment-contract); how penyero reaches a guest is in

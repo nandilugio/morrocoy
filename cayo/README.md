@@ -10,7 +10,7 @@ cayo allow trusted shop api.anthropic.com           # let it reach one more host
 cayo verify trusted shop https://api.anthropic.com  # check its isolation
 ```
 
-A *cayo* is a small island. **Status: early.** It runs on macOS with [colima](https://github.com/abiosoft/colima); Linux hosts should work the same way but are not checked yet. Nothing in a guest is special: it runs the editor, the agent and the project; you drive it from your terminal with `cayo exec`. It started as the reference deployment of [penyero](https://github.com/nandilugio/penyero), a broker that mediates agents' access to production, and stands on its own: penyero is optional.
+A *cayo* is a small island. **Status: early.** It runs on macOS with [colima](https://github.com/abiosoft/colima); Linux hosts should work the same way but are not checked yet. Nothing in a guest is special: it runs the editor, the agent and the project; you drive it from your terminal with `cayo exec`. It started as the reference deployment of [penyero](../penyero/README.md), a broker that mediates agents' access to production, and stands on its own: penyero is optional.
 
 ## Why
 
@@ -35,15 +35,15 @@ The framing is Meta's *Agents Rule of Two*, with Simon Willison's *lethal trifec
 
 Hostile guests run in a VM of their own, so even an escape from one never meets a trusted guest. They are meant to be disposable: created for the task, removed after.
 
-What cayo doesn't do: decide which credentials a guest may hold (keep write credentials out of guests that read untrusted input; [penyero](https://github.com/nandilugio/penyero) mediates privileged actions with human approval), protect production from malicious code that passes your review, or stop an escape from the VM itself (keep colima, Lima and macOS patched).
+What cayo doesn't do: decide which credentials a guest may hold (keep write credentials out of guests that read untrusted input; [penyero](../penyero/README.md) mediates privileged actions with human approval), protect production from malicious code that passes your review, or stop an escape from the VM itself (keep colima, Lima and macOS patched).
 
 ## Install
 
 Requirements: macOS with [colima](https://github.com/abiosoft/colima) and the Docker CLI (`brew install colima docker`; `docker-compose`, as a CLI plugin, for dev services).
 
 ```sh
-git clone https://github.com/nandilugio/cayo ~/.local/share/cayo
-ln -s ~/.local/share/cayo/bin/cayo ~/.local/bin/
+git clone https://github.com/nandilugio/morrocoy ~/.local/share/morrocoy
+ln -s ~/.local/share/morrocoy/cayo/bin/cayo ~/.local/bin/
 cayo vm start cayo
 ```
 
@@ -284,4 +284,4 @@ On a Linux host, colima runs its VMs with QEMU, which should keep this shape **(
 
 ## License
 
-[MIT](LICENSE).
+[MIT](../LICENSE).

@@ -33,6 +33,6 @@ documents:
 - [SPEC.md](SPEC.md): what penyero is and does, and its security model.
 - [DESIGN.md](DESIGN.md): how it is built.
 - [SETUP.md](SETUP.md): a reference deployment around it, on
-  [cayo](https://github.com/nandilugio/cayo), isolated workspaces for AI agents.
+  [cayo](../cayo/README.md), isolated workspaces for AI agents.
 
-Licensed under the [MIT License](LICENSE).
+Licensed under the [MIT License](../LICENSE).

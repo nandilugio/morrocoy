@@ -312,7 +312,7 @@ rules. Details are open (§12).
 Iterations are short and each one is usable; what comes after is chosen when the previous one
 ships (SPEC.md §10).
 
-1. **Environment** ([SETUP.md](SETUP.md)): [cayo](https://github.com/nandilugio/cayo) with one
+1. **Environment** ([SETUP.md](SETUP.md)): [cayo](../cayo/README.md) with one
    `trusted` guest and its egress, verified, and the tmux layout. Building the rest *inside* the
    real boundary surfaces the true frictions instead of guessing them.
 2. **Core loop, minimal:** `serve` with configuration resolution, the channel and relay, one
