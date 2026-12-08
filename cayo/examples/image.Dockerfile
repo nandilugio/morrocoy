@@ -1,8 +1,9 @@
-# ~/.cayo/image/Dockerfile: your layer on top of cayo-base, built as cayo-local and used by every
-# profile that has no layer of its own (~/.cayo/image/<profile>/Dockerfile, FROM cayo-local or
-# FROM cayo-base). The tools you want in every guest. Only what installs outside the home belongs
-# here (see the base Dockerfile); what installs into the home is installed from inside the guest.
-FROM cayo-base
+# ~/.cayo/image/Dockerfile: your layer on top of cayo-image-base, built as cayo-image-local and
+# used by every profile that has no layer of its own (~/.cayo/image/<profile>/Dockerfile, FROM
+# cayo-image-local or FROM cayo-image-base). The tools you want in every guest. Only what installs
+# outside the home belongs here (see the base Dockerfile); what installs into the home is
+# installed from inside the guest.
+FROM cayo-image-base
 USER root
 
 RUN apt-get update && apt-get install -y --no-install-recommends \

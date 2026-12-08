@@ -49,9 +49,9 @@ dotfiles_path() { (cd "$CAYO_DOTFILES" 2>/dev/null && pwd -P) || true; }
 # The image a guest of a profile runs: the most specific of the user's layers that exists
 # (~/.cayo/image/<profile>/Dockerfile, then ~/.cayo/image/Dockerfile), else the base.
 guest_image() {
-  if [ -f "$user_dir/image/$1/Dockerfile" ]; then echo "cayo-$1"
-  elif [ -f "$user_dir/image/Dockerfile" ]; then echo cayo-local
-  else echo cayo-base; fi
+  if [ -f "$user_dir/image/$1/Dockerfile" ]; then echo "cayo-image-$1"
+  elif [ -f "$user_dir/image/Dockerfile" ]; then echo cayo-image-local
+  else echo cayo-image-base; fi
 }
 
 # The VMs. This is their one definition: what each mounts from the host, read-only unless marked
@@ -74,7 +74,7 @@ vm_start() {
     # --activate=false: the machine's default Docker context stays what it was.
     colima start --profile "$vm" --activate=false "$@"
   fi
-  docker --context "colima-$vm" image inspect cayo-base cayo-sidecar >/dev/null 2>&1 || build_images "$vm"
+  docker --context "colima-$vm" image inspect cayo-image-base cayo-image-sidecar >/dev/null 2>&1 || build_images "$vm"
 }
 
 # The images, on a freshly pulled Debian: the guests' base, the user's layers if any, and the
@@ -83,11 +83,11 @@ vm_start() {
 # need no build context: their Dockerfiles are sent alone.
 build_images() {
   echo "cayo: building the images in $1"
-  docker --context "colima-$1" build --pull -t cayo-base - < "$root/Dockerfile"
-  docker --context "colima-$1" build --pull -t cayo-sidecar - < "$root/egress/Dockerfile"
-  [ ! -f "$user_dir/image/Dockerfile" ] || docker --context "colima-$1" build -t cayo-local "$user_dir/image"
+  docker --context "colima-$1" build --pull -t cayo-image-base - < "$root/Dockerfile"
+  docker --context "colima-$1" build --pull -t cayo-image-sidecar - < "$root/egress/Dockerfile"
+  [ ! -f "$user_dir/image/Dockerfile" ] || docker --context "colima-$1" build -t cayo-image-local "$user_dir/image"
   for p in trusted public hostile-web hostile-sample; do
-    [ ! -f "$user_dir/image/$p/Dockerfile" ] || docker --context "colima-$1" build -t "cayo-$p" "$user_dir/image/$p"
+    [ ! -f "$user_dir/image/$p/Dockerfile" ] || docker --context "colima-$1" build -t "cayo-image-$p" "$user_dir/image/$p"
   done
   docker --context "colima-$1" image prune -f >/dev/null
 }
@@ -147,7 +147,7 @@ guest_context() {
 
 # The images a guest needs, checked before anything is created or removed for it.
 require_images() {
-  for image in "$(guest_image "$profile")" cayo-sidecar; do
+  for image in "$(guest_image "$profile")" cayo-image-sidecar; do
     docker image inspect "$image" >/dev/null 2>&1 || die "no image $image in $vm; build it with: cayo build"
   done
 }
@@ -191,7 +191,7 @@ start_proxy() {
   # The PID file of a Squid that was killed (a VM stopped under it) would keep the next one from
   # starting: the container's files outlive its processes.
   docker create --name "$guest-proxy" --label cayo.role=proxy $sidecar \
-    cayo-sidecar sh -c 'rm -f /run/squid.pid; exec squid -N' >/dev/null
+    cayo-image-sidecar sh -c 'rm -f /run/squid.pid; exec squid -N' >/dev/null
   copy_proxy_config
   docker start "$guest-proxy" >/dev/null
   docker network connect --alias "$guest-proxy" "$guest" "$guest-proxy"
@@ -301,7 +301,7 @@ forward_port() {
   # shellcheck disable=SC2086 # $sidecar is a list of options
   docker run -d --name "$forwarder" --label cayo.role=port $sidecar \
     -p "127.0.0.1:$host_port:$guest_port" \
-    cayo-sidecar socat "TCP-LISTEN:$guest_port,fork,reuseaddr" "TCP:$guest:$guest_port" >/dev/null \
+    cayo-image-sidecar socat "TCP-LISTEN:$guest_port,fork,reuseaddr" "TCP:$guest:$guest_port" >/dev/null \
     || { docker rm -f "$forwarder" >/dev/null 2>&1; die "can't forward port $host_port"; }
   docker network connect "$guest" "$forwarder"
 }

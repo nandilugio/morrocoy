@@ -1,5 +1,5 @@
-# The base image of every guest, cayo-base: Debian, a non-root user, and only what cayo itself
-# needs. Your tools go in your own layers: ~/.cayo/image/Dockerfile for every profile and
+# The base image of every guest, cayo-image-base: Debian, a non-root user, and only what cayo
+# itself needs. Your tools go in your own layers: ~/.cayo/image/Dockerfile for every profile and
 # ~/.cayo/image/<profile>/Dockerfile for one (README.md, Image; examples/image.Dockerfile).
 # `cayo build` builds them all in each VM, this one with no build context.
 # Only what installs outside the home belongs in an image: Docker copies the image's home into a

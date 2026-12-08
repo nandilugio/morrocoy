@@ -174,9 +174,9 @@ Three layers, each built `FROM` the one below; a guest runs the most specific on
 
 | Image | From | Holds |
 |---|---|---|
-| `cayo-base` | the checkout's `Dockerfile` | Debian stable, a non-root user `cayo` (shell: bash), and only what cayo needs: `ca-certificates` and `curl` (HTTPS through the proxy, `cayo verify`'s probes), `git` (the review flow fetches from the guest) |
-| `cayo-local` | `~/.cayo/image/Dockerfile` | your tools for every guest: a shell (and `usermod -s` to make it the one `cayo exec` opens), search tools, a toolchain, an editor (`examples/image.Dockerfile`) |
-| `cayo-<profile>` | `~/.cayo/image/<profile>/Dockerfile` | one profile's own, `FROM cayo-local`, or `FROM cayo-base` when it should carry none of your tools: a browser for `hostile-web`, say |
+| `cayo-image-base` | the checkout's `Dockerfile` | Debian stable, a non-root user `cayo` (shell: bash), and only what cayo needs: `ca-certificates` and `curl` (HTTPS through the proxy, `cayo verify`'s probes), `git` (the review flow fetches from the guest) |
+| `cayo-image-local` | `~/.cayo/image/Dockerfile` | your tools for every guest: a shell (and `usermod -s` to make it the one `cayo exec` opens), search tools, a toolchain, an editor (`examples/image.Dockerfile`) |
+| `cayo-image-<profile>` | `~/.cayo/image/<profile>/Dockerfile` | one profile's own, `FROM cayo-image-local`, or `FROM cayo-image-base` when it should carry none of your tools: a browser for `hostile-web`, say |
 
 `cayo build` builds all of them in each running VM, in the VM's Docker Engine, outside any guest and its proxy, so their downloads never need a guest's allow-list.
 

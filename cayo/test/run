@@ -99,10 +99,10 @@ serve
 is "recreate: keeps the forwarded port" "$(curl -s -m 5 "http://127.0.0.1:$port/")" from-guest
 
 # ---- a missing image -------------------------------------------------------------------------
-if in_vm image inspect cayo-public >/dev/null 2>&1; then
-  echo "skip  new without its image (an image cayo-public exists)"
+if in_vm image inspect cayo-image-public >/dev/null 2>&1; then
+  echo "skip  new without its image (an image cayo-image-public exists)"
 else
-  mkdir -p "$CAYO_DIR/image/public"; echo 'FROM cayo-base' > "$CAYO_DIR/image/public/Dockerfile"
+  mkdir -p "$CAYO_DIR/image/public"; echo 'FROM cayo-image-base' > "$CAYO_DIR/image/public/Dockerfile"
   refuses "new: refuses when the profile's image isn't built" "$cayo" new public selftest.c
   refuses "new: and leaves nothing behind" in_vm network inspect cayo-guest-selftest.c
   rm -r "$CAYO_DIR/image"
