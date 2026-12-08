@@ -178,7 +178,7 @@ mounted credentials, egress policy). The reference set:
 | `hostile-web` | Content that may target automated readers | **Nothing**: no credentials, no resources | Nothing | Broad to the internet, needed by the task; no host or local network |
 | `hostile-sample` | Samples, exploits, CTF material | Nothing | Nothing | **None** |
 
-Three consequences worth stating:
+Four consequences worth stating:
 
 - **Open-source work is not the safe middle.** Reading strangers' text (A) while holding write
   credentials to one's own repos is the integrity case outright, and with egress any private
@@ -188,6 +188,13 @@ Three consequences worth stating:
   (package pages, raw files on a code host) is strangers' text too, and any allowed host that
   accepts uploads from any account is a way out. Unattended prod reads (`confirm_output = false`)
   are only as safe as that list: keep hosts that store data off it, or review the output.
+- **In `trusted`, confidentiality is narrowed, not closed.** What a resource returns is input
+  too: production rows, error events and tickets hold text that users and strangers wrote. An
+  output released unreviewed brings that text into a guest that has B-read and some C, since the
+  model provider's host is on every allow-list. The integrity rule holds in full there, every
+  write being asked. The confidentiality rule holds only as far as the data read was not written
+  by an attacker and the allow-list is tight. So auto-release is granted per resource with that
+  in mind; it is not the safe default the table may suggest.
 - **Hostile content is handled by removing B, not by trusting filters.** For `hostile-web` the
   task needs broad egress, so the guest holds nothing worth taking; the host and the local network
   stay out of reach, since services there are something worth taking too. For samples, egress
@@ -310,9 +317,23 @@ Initial placement (to be confirmed per service):
 | Consoles and shells on remote hosts | Session resources (§8), always ask | Full power once inside |
 | Browser-only surfaces | Human resource (§8) | The human performs the step and returns the result |
 
-Hosted connectors (an assistant's cloud integrations) run outside the machine and request
-whatever scopes the connector defines, often including write. They cannot be mediated from the
-host at all; the only control is whether the account has them.
+### Hosted connectors
+
+Hosted connectors (an assistant's cloud integrations: chat, mail, trackers, documents) run
+outside the machine and request whatever scopes the connector defines, often including write.
+Nothing in this design sees them. They come with the agent's login, not with a credential in the
+guest; their traffic goes to the model provider's host, which every allow-list has, so the
+egress proxy can't tell it from the agent's own; and no request passes the broker. An agent
+logged in to an everyday account therefore holds B-read, B-write and a way out in one tool,
+whatever its guest's profile says.
+
+- **In every profile, the agent in a guest logs in with an account or key that has no
+  connectors.** The only control is whether the account has them.
+- **What a connector did reaches a guest only as a resource** (§8; §10 items 5 and 6), where the
+  profile decides its confirmation like any other, and writes are asked.
+- **Their sources are untrustworthy input.** Chat, mail and tickets hold text anyone can write,
+  so a guest that reads them holds A, and reviewing each output doesn't scale to a workflow that
+  sweeps them (§11).
 
 ## 6. Agent interface
 
@@ -865,3 +886,14 @@ document may still change, `1.0` when they stop.
 ## 11. Open questions
 
 - Which SaaS tokens can actually be scoped read-only (trackers, code hosts, chat) **(verify)**.
+- **A profile for sweeping attacker-written sources** (chat, mail, tickets, error reports).
+  `public` reviews every output, which a workflow making hundreds of reads can't live with. A
+  shape to weigh: read-only resources that auto-release, no write at all, egress to the model
+  provider only, and findings that leave as text to be treated as data. Its weak point is that
+  egress: the provider's host carries data out for anyone's key (§3), and closing that needs the
+  proxy to hold the key, which means intercepting TLS.
+- **Pushing while iterating against CI.** Push is privileged-side only (§5), which stops an agent
+  for the human at every push. Whether a narrower path is acceptable under the integrity rule: a
+  push, asked like any write, to a target with no deploy rights and no CI secrets.
+- The profiles and the threat model as a whole get reviewed again once the reference deployment
+  has been used for real work.
