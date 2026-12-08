@@ -181,7 +181,14 @@ Docker copies the image's home into a guest's volume only once, when the volume 
 
 ### Terminal
 
-Use a terminal that denies clipboard reads (Ghostty: `clipboard-read = deny`, `clipboard-write = allow`): guests set the clipboard through OSC 52, and the clipboard often holds secrets. With tmux, `set -g set-clipboard on`; a window per guest with the editor, the agent and a shell is three `tmux split-window "cayo exec <profile> <name> …"` lines. `docker exec -it` allocates a terminal inside the guest; your pane only relays bytes, so no terminal device is shared with the guest. The terminal's `TERM` needs its terminfo in the image; `cayo new` sets `xterm-256color`.
+A window per guest with the editor, the agent and a shell is three `tmux split-window "cayo exec <profile> <name> …"` lines. `docker exec -it` allocates a terminal inside the guest; your pane only relays bytes, so no terminal device is shared with the guest. The terminal's `TERM` needs its terminfo in the image; `cayo new` sets `xterm-256color`.
+
+**Guests stay out of your clipboard, and that part is your terminal's job.** Everything a guest prints reaches your terminal, and one escape sequence (OSC 52) asks a terminal to set the system clipboard or to send it back. A guest that can set it swaps what you are about to paste: into a host shell, an ssh session, an approval prompt. One that can read it gets whatever you copied last, a password included. cayo doesn't filter the stream, so what stands between a guest and the clipboard is your configuration, which `cayo exec` can't see. The requirement: **something between the guest and the clipboard drops OSC 52, in both directions.** Either of these meets it:
+
+- **tmux, with `set -s set-clipboard external`** (its default) or `off`. tmux then ignores the sequence from programs in its panes, writes and reads alike, while its own copy mode still copies to the clipboard. `on` does not meet it: a pane's write goes through to the terminal, and a pane can read tmux's newest buffer, since `get-clipboard` defaults to `buffer` (checked on tmux 3.8). The option belongs to the tmux server, so it holds for every pane, hostile guests' included.
+- **Without tmux, a terminal that refuses both**: in Ghostty, `clipboard-read = deny` and `clipboard-write = deny`. Its defaults (`ask`, `allow`) don't meet it.
+
+Set the terminal's read to deny in any case: it is the second lock if the tmux option ever changes. To copy from a guest, use your terminal's or tmux's own selection (tmux copy mode works over a guest's pane like any other); in the other direction, your terminal's paste. An editor in a guest yanks into its own registers only.
 
 ### Editor, agent and browser
 
@@ -262,6 +269,7 @@ Checked on colima 0.10.3 for all three profile shapes across both VMs, including
 - An HTTP dev service in `CAYO_NO_PROXY` answers by name; a port forwarded with `cayo port` answers on the host.
 - Dev-service containers have no route out: `docker --context colima-cayo compose exec` into one and try an external address and `192.168.5.2`.
 - Loopback listeners on the host are known and acceptable.
+- Guests can't reach the clipboard (Terminal): in tmux, `tmux show -s set-clipboard` says `external` or `off`; then, in a guest, `printf '\033]52;c;%s\a' "$(printf probe | base64)"` leaves your clipboard as it was.
 
 ## Tests
 
