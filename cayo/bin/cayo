@@ -277,8 +277,10 @@ allow_hosts() {
     matches '\.?[A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?(\.[A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?)+' "$host" \
       || die "not a hostname: $host"
   done
+  # A list edited by hand may lack its last newline: the first host added would join that line.
+  [ ! -s "$allow_list" ] || [ -z "$(tail -c 1 "$allow_list")" ] || echo >> "$allow_list"
   for host in "$@"; do
-    grep -qxF "$host" "$allow_list" || printf '%s\n' "$host" >> "$allow_list"
+    grep -qxF -e "$host" "$allow_list" || printf '%s\n' "$host" >> "$allow_list"
   done
   reload_proxy
 }

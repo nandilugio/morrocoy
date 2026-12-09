@@ -80,7 +80,9 @@ check "verify: passes again without that route" "$cayo" verify trusted selftest.
 is "verify: with no arguments, checks every running guest" "$("$cayo" verify 2>&1 | grep -cF "cayo: $a passes its")" 1
 is "egress: a host off the list is refused" "$(connect trusted https://example.com selftest.a)" 403
 "$cayo" denied trusted selftest.a | grep -q 'example\.com'; check "denied: lists it" [ $? -eq 0 ]
+printf 'example.net' >> "$CAYO_DIR/egress/$a.txt"   # a list edited by hand, without its last newline
 check "allow: adds a host" "$cayo" allow trusted selftest.a example.com
+is "allow: on a line of its own" "$(grep -cx -e example.net -e example.com "$CAYO_DIR/egress/$a.txt")" 2
 is "allow: the proxy lets it through, reloaded" "$(connect trusted https://example.com selftest.a)" 200
 refuses "allow: refuses a host with a newline in it" "$cayo" allow trusted selftest.a "$(printf 'example.net\n.net')"
 refuses "allow: and nothing of it reached the list" grep -qx '\.net' "$CAYO_DIR/egress/$a.txt"
