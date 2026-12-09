@@ -1,6 +1,7 @@
 #!/bin/sh
 # cayo: isolated environments for AI agents and other untrusted work (README.md).
 #   cayo ls                                     the VMs, and the guests in each, with their state
+#                                               and forwarded ports
 #   cayo new    <profile> <name>                create the guest <name>, of that profile
 #   cayo rm     <profile> <name>                remove it, after asking: its network, sidecars,
 #                                               home volume and allow-list
@@ -534,17 +535,21 @@ verify_new() {
   fi
 }
 
-# The VMs with their state, and under each running one its guests: profile, name and state, the
-# first two as the commands take them. A guest that `cayo stop` stopped is "stopped", not Docker's
-# "exited".
+# The VMs with their state, and under each running one its guests: profile, name, state and
+# forwarded ports, the first two as the commands take them and the ports as `cayo port` does. A
+# guest that `cayo stop` stopped is "stopped", not Docker's "exited".
 list_guests() {
   for vm in $vms; do
     if docker --context "colima-$vm" info >/dev/null 2>&1; then echo "$vm  running"
     else echo "$vm  not running"; continue; fi
     docker --context "colima-$vm" ps -a --filter label=cayo.role=guest \
       --format '{{.Label "cayo.profile"}} {{.Names}} {{.State}}' | sort \
-      | sed -n 's/ exited$/ stopped/; s/^\([^ ]*\) cayo-guest-\([^ ]*\) \(.*\)$/\1 \2 \3/p' \
-      | awk '{ printf "  %-15s %-20s %s\n", $1, $2, $3 }'
+      | while read -r profile guest state; do
+          [ "$state" != exited ] || state=stopped
+          ports=$(export DOCKER_CONTEXT="colima-$vm"; forwarded_ports | tr '\n' ' ')
+          printf '  %-15s %-20s %s%s\n' "$profile" "${guest#cayo-guest-}" "$state" \
+            "${ports:+  ports: ${ports% }}"
+        done
   done
 }
 

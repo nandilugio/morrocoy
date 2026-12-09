@@ -82,6 +82,7 @@ serve() { in_vm exec -d "$a" perl -MIO::Socket::INET -e "$listen"; sleep 1; }
 serve
 is "port: the host reaches the guest's server" "$(curl -s -m 5 "http://127.0.0.1:$port/")" from-guest
 is "port: refuses what isn't a port" "$("$cayo" port trusted selftest.a web 2>&1)" "cayo: not a port, or <port>:<guest-port>: web"
+is "ls: shows the forwarded port" "$("$cayo" ls | awk '$2 == "selftest.a" { print $4, $5 }')" "ports: $port:8000"
 refuses "port: refuses a port already forwarded" "$cayo" port trusted selftest.a "$port:8000"
 is "exec: passes the terminal's COLORTERM" "$(echo 'echo $COLORTERM' | COLORTERM=truecolor "$cayo" exec trusted selftest.a sh)" truecolor
 refuses "allow: refuses a guest that doesn't exist" "$cayo" allow trusted selftest.c example.com
