@@ -305,6 +305,7 @@ reinit_guest() {
 # on an internal network) and attached to the guest's network. colima forwards the published port
 # to the host's 127.0.0.1.
 forward_port() {
+  printf '%s\n' "$1" | grep -Eqx '[0-9]+(:[0-9]+)?' || die "not a port, or <port>:<guest-port>: $1"
   host_port=${1%%:*}; guest_port=${1#*:}
   forwarder="$guest-port-$host_port"
   ! docker inspect "$forwarder" >/dev/null 2>&1 || die "port $host_port is already forwarded"

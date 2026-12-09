@@ -77,6 +77,7 @@ listen='$s=IO::Socket::INET->new(Listen=>5,LocalAddr=>"0.0.0.0",LocalPort=>8000,
 serve() { in_vm exec -d "$a" perl -MIO::Socket::INET -e "$listen"; sleep 1; }
 serve
 is "port: the host reaches the guest's server" "$(curl -s -m 5 "http://127.0.0.1:$port/")" from-guest
+is "port: refuses what isn't a port" "$("$cayo" port trusted selftest.a web 2>&1)" "cayo: not a port, or <port>:<guest-port>: web"
 refuses "port: refuses a port already forwarded" "$cayo" port trusted selftest.a "$port:8000"
 is "exec: passes the terminal's COLORTERM" "$(echo 'echo $COLORTERM' | COLORTERM=truecolor "$cayo" exec trusted selftest.a sh)" truecolor
 refuses "allow: refuses a guest that doesn't exist" "$cayo" allow trusted selftest.c example.com
