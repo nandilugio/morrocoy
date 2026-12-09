@@ -182,6 +182,13 @@ rm "$CAYO_DIR/config"
 check "public: verify passes" "$cayo" verify public selftest.c https://example.org
 echo y | "$cayo" rm public selftest.c >/dev/null 2>&1
 
+# ---- a guest-init that fails -----------------------------------------------------------------
+cp "$CAYO_DIR/guest-init" "$CAYO_DIR/guest-init.kept"; echo 'exit 1' > "$CAYO_DIR/guest-init"
+out=$("$cayo" new trusted selftest.c 2>&1); is "new: fails when guest-init does" $? 1
+is "new: but the guest was verified first" "$(echo "$out" | grep -c 'passes its')" 1
+mv "$CAYO_DIR/guest-init.kept" "$CAYO_DIR/guest-init"
+echo y | "$cayo" rm trusted selftest.c >/dev/null 2>&1
+
 # ---- what a failed attempt leaves behind -------------------------------------------------------
 in_vm network create cayo-guest-selftest.c >/dev/null
 "$cayo" new trusted selftest.c 2>&1 | grep -q 'left from an earlier attempt'

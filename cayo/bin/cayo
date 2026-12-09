@@ -635,7 +635,7 @@ case $command in
     guest_context "$1" "$2"; shift 2
     case $command in new|rm) ;; *) require_guest ;; esac
     case $command in
-      new)      require_free; require_images; new_guest; guest_init; verify_new ;;
+      new)      require_free; require_images; new_guest; verify_new; guest_init ;;
       rm)       remove_guest ;;
       recreate) recreate_guest ;;
       reinit)   reinit_guest ;;
