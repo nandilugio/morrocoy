@@ -31,6 +31,9 @@ set -eu
 
 usage() { sed -n '3,/^# Profiles are/p' "$0" | sed '$d; s/^# \{0,1\}//' >&2; exit 64; }
 die() { echo "cayo: $*" >&2; exit 1; }
+# matches <pattern> <value>: whether the value, all of it, matches. grep reads line by line, so a
+# value with a newline in it would pass on any one of its lines.
+matches() { [ "$(printf '%s\n' "$2" | wc -l)" -eq 1 ] && printf '%s\n' "$2" | grep -Eqx -e "$1"; }
 vms="cayo-vm-trusted cayo-vm-hostile"   # as colima and Docker know them; commands say trusted, hostile
 
 # The checkout holds the tool (this script, the Dockerfiles, the proxies'
@@ -142,7 +145,7 @@ guest_context() {
   profile=$1; name=$2
   # Letters, digits, dots and underscores, as Docker accepts in a name, minus '-': cayo names a
   # guest's network, volume and sidecars by appending to the container's name.
-  printf '%s\n' "$name" | grep -Eqx '[A-Za-z0-9][A-Za-z0-9_.]*' \
+  matches '[A-Za-z0-9][A-Za-z0-9_.]*' "$name" \
     || die "guest names are letters, digits, '.' and '_', and don't start with '.' or '_': $name"
   guest="cayo-guest-$name"           # the container; also the prefix of its network and sidecars
   home_volume="$guest-home"
@@ -271,7 +274,7 @@ allow_hosts() {
   [ "$egress" = allowlist ] || die "$guest has no allow-list (profile $profile)"
   for host in "$@"; do
     # A hostname, or .domain for its subdomains too: nothing Squid could read as anything else.
-    printf '%s\n' "$host" | grep -Eqx '\.?[A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?(\.[A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?)+' \
+    matches '\.?[A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?(\.[A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?)+' "$host" \
       || die "not a hostname: $host"
   done
   for host in "$@"; do
@@ -408,7 +411,7 @@ recreate_guest() {
 # on an internal network) and attached to the guest's network. colima forwards the published port
 # to the host's 127.0.0.1.
 forward_port() {
-  printf '%s\n' "$1" | grep -Eqx '[0-9]+(:[0-9]+)?' || die "not a port, or <port>:<guest-port>: $1"
+  matches '[0-9]+(:[0-9]+)?' "$1" || die "not a port, or <port>:<guest-port>: $1"
   host_port=${1%%:*}; guest_port=${1#*:}
   forwarder="$guest-port-$host_port"
   ! docker container inspect "$forwarder" >/dev/null 2>&1 || die "port $host_port is already forwarded"
@@ -422,7 +425,7 @@ forward_port() {
 }
 
 remove_port() {
-  printf '%s\n' "$1" | grep -Eqx '[0-9]+' || die "not a port: $1"
+  matches '[0-9]+' "$1" || die "not a port: $1"
   docker container inspect "$guest-port-$1" >/dev/null 2>&1 || die "port $1 isn't forwarded to $guest"
   docker rm -f "$guest-port-$1" >/dev/null
 }

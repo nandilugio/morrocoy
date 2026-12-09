@@ -81,6 +81,8 @@ is "egress: a host off the list is refused" "$(connect trusted https://example.c
 "$cayo" denied trusted selftest.a | grep -q 'example\.com'; check "denied: lists it" [ $? -eq 0 ]
 check "allow: adds a host" "$cayo" allow trusted selftest.a example.com
 is "allow: the proxy lets it through, reloaded" "$(connect trusted https://example.com selftest.a)" 200
+refuses "allow: refuses a host with a newline in it" "$cayo" allow trusted selftest.a "$(printf 'example.net\n.net')"
+refuses "allow: and nothing of it reached the list" grep -qx '\.net' "$CAYO_DIR/egress/$a.txt"
 refuses "allow: refuses what isn't a hostname" "$cayo" allow trusted selftest.a 'a b'
 is "allow: the other guest's list is its own" "$(connect trusted https://example.com selftest_a)" 403
 check "disallow: takes a host off" "$cayo" disallow trusted selftest.a example.com
