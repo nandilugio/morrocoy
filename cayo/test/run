@@ -63,6 +63,7 @@ check "new: a second guest, with a look-alike name" "$cayo" new trusted selftest
 
 # ---- verify, egress --------------------------------------------------------------------------
 check "verify: passes, an allowed URL included" "$cayo" verify trusted selftest.a https://example.org
+is "verify: with no arguments, checks every running guest" "$("$cayo" verify 2>&1 | grep -cF "cayo: $a passes its")" 1
 is "egress: a host off the list is refused" "$(connect trusted https://example.com selftest.a)" 403
 "$cayo" denied trusted selftest.a | grep -q 'example\.com'; check "denied: lists it" [ $? -eq 0 ]
 check "allow: adds a host" "$cayo" allow trusted selftest.a example.com

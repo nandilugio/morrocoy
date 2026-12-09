@@ -19,6 +19,7 @@
 #   cayo allow  <profile> <name> <host>...      add hosts to its allow-list, and reload
 #   cayo disallow <profile> <name> <host>...    take hosts off it, and reload
 #   cayo verify <profile> <name> [allowed-url]  check it against README.md's checklist
+#   cayo verify                                 check every running guest, in short
 #   cayo build                                  rebuild the guest and sidecar images in each
 #                                               running VM, on an updated base
 #   cayo vm start|stop|delete <vm>              create or start a VM (trusted, hostile) with its
@@ -531,15 +532,35 @@ EOF
   [ "$fails" -eq 0 ] || { echo "$fails check(s) failed" >&2; exit 1; }
 )
 
-# The checks, run on a guest that was just made: that is when a wrong shape would come in (a bug
-# here, a change in Docker or colima). Only what fails is shown.
-verify_new() {
+# The checks in short: one line when they all pass, else only the ones that fail.
+verify_briefly() {
   if checks=$(verify_guest 2>&1); then
     echo "cayo: $guest passes its $(printf '%s\n' "$checks" | grep -c '^ok') checks"
   else
+    echo "cayo: $guest fails:" >&2
     printf '%s\n' "$checks" | grep -v '^ok' >&2
-    die "$guest is created, but fails its checks: don't use it as it is"
+    return 1
   fi
+}
+
+# On a guest that was just made: that is when a wrong shape would come in (a bug here, a change
+# in Docker or colima).
+verify_new() {
+  verify_briefly || die "$guest is created, but fails its checks: don't use it as it is"
+}
+
+# On every running guest of every running VM: after upgrading colima or Docker, say.
+verify_all() {
+  failed=
+  for vm in $vms; do
+    docker --context "colima-$vm" info >/dev/null 2>&1 || continue
+    for found in $(docker --context "colima-$vm" ps --filter label=cayo.role=guest \
+        --format '{{.Label "cayo.profile"}}/{{.Names}}'); do
+      guest_context "${found%%/*}" "${found#*/cayo-guest-}"
+      verify_briefly || failed="$failed $guest"
+    done
+  done
+  [ -z "$failed" ] || die "failing their checks:$failed"
 }
 
 # The VMs with their state, and under each running one its guests: profile, name, state and
@@ -564,6 +585,7 @@ list_guests() {
 
 [ $# -ge 1 ] || usage
 command=$1; shift
+if [ "$command" = verify ] && [ $# -eq 0 ]; then verify_all; exit 0; fi
 case $command in
   vm)     vm_command "$@" ;;
   ls)     [ $# -eq 0 ] || usage; list_guests ;;

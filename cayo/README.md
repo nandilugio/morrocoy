@@ -94,6 +94,7 @@ cayo denied <profile> <name>                the hosts its proxy refused, most fr
 cayo allow  <profile> <name> <host>...      add hosts to its allow-list, and reload
 cayo disallow <profile> <name> <host>...    take hosts off it, and reload
 cayo verify <profile> <name> [allowed-url]  check it against the checklist (Verification)
+cayo verify                                 check every running guest, in short
 cayo build                                  rebuild the guest and sidecar images in each
                                             running VM, on an updated base
 cayo vm start|stop|delete <vm>              create or start a VM (trusted, hostile) with its
@@ -261,7 +262,7 @@ Deploying runs guest-written code with your privileges; the guarantee is that wh
 
 ## Verification
 
-`cayo new` and `cayo recreate` end by running these checks on the guest they made, showing only what fails: creation is when a wrong shape would come in, from a bug in cayo or a change in Docker or colima. Nothing a guest does can change what they check, so they aren't repeated at every `cayo exec`; run them yourself after upgrading colima or Docker.
+`cayo new` and `cayo recreate` end by running these checks on the guest they made, showing only what fails: creation is when a wrong shape would come in, from a bug in cayo or a change in Docker or colima. Nothing a guest does can change what they check, so they aren't repeated at every `cayo exec`; run them yourself after upgrading colima or Docker: `cayo verify`, with no arguments, checks every running guest the same short way.
 
 `cayo verify <profile> <name> [allowed-url]` checks the container's shape from the host (`docker inspect`), then pipes a script into the guest's shell and reads what it prints, so nothing from the guest runs on the host. It exits non-zero if any check fails.
 
