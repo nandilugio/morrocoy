@@ -156,7 +156,7 @@ host                                          colima VM cayo-vm-trusted (trusted
 
 **The network denies, the proxy allows.**
 
-- The guest is on an `--internal` Docker network, which has no route out: non-HTTP TCP, UDP and external DNS have nowhere to go. The guest resolves only local names; the proxy resolves the rest, so DNS can't carry data out either (checked: a guest's lookup of a unique name produced no packet on any of the VM's interfaces).
+- The guest is on an `--internal` Docker network, which has no route out: non-HTTP TCP, UDP and external DNS have nowhere to go. The guest resolves only local names, so its own lookups go nowhere (checked: a guest's lookup of a unique name produced no packet on any of the VM's interfaces). The proxy resolves the rest, and in `allowlist` mode only names on the list: a host off it is refused before Squid looks it up, since a lookup of `<secret>.attacker.example` would itself carry data out (the test suite checks that no query leaves the proxy for such a host).
 - A proxy sidecar is on that network and the bridge, and is the guest's only way out. Honouring the proxy variables is voluntary, but a process that ignores them has no route at all.
 - Sidecars pass on only what their program accepts. A container on two networks could also be used as a router by a neighbour that sends packets straight at it; sidecars run with packet forwarding off and without raw sockets, and `cayo verify` checks the first.
 - The proxy never connects to private, loopback or link-local addresses, which keeps the host, other containers and the local network out of reach, including through an allowed name that resolves to a private address.

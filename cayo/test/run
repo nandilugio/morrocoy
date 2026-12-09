@@ -35,7 +35,7 @@ echo example.org > "$CAYO_DIR/egress/default.txt"
 echo 'echo "$CAYO_PROFILE $CAYO_NAME $CAYO_INIT_WORD" > "$HOME/init-ran"' > "$CAYO_DIR/guest-init"
 echo 'CAYO_INIT_WORD=from-config; CAYO_NO_PROXY=from-config' > "$CAYO_DIR/config"   # the environment wins
 remove_guests() {
-  docker --context colima-cayo-vm-trusted rm -f selftest-svc >/dev/null 2>&1
+  docker --context colima-cayo-vm-trusted rm -f selftest-svc selftest-dns >/dev/null 2>&1
   for g in "trusted selftest.a" "trusted selftest_a" "public selftest.c" \
            "hostile-web selftest.a" "hostile-sample selftest.c"; do
     # shellcheck disable=SC2086 # profile and name
@@ -158,6 +158,22 @@ check "reinit: runs guest-init again" env CAYO_INIT_WORD=again "$cayo" reinit tr
 is "reinit: with the config's variables when the environment gives none" "$(echo 'cat ~/init-ran' | "$cayo" exec trusted selftest.a sh)" "trusted selftest.a from-config"
 env CAYO_INIT_WORD=again "$cayo" reinit trusted selftest.a >/dev/null 2>&1
 is "reinit: with the variables given now" "$(echo 'cat ~/init-ran' | "$cayo" exec trusted selftest.a sh)" "trusted selftest.a again"
+
+# ---- no DNS query for a host off the list ----------------------------------------------------
+# A proxy of its own, with the guests' configuration and a resolver that only records (socat):
+# asked for a host off its list, Squid must refuse it without looking it up.
+in_vm create --name selftest-dns cayo-image-sidecar \
+  sh -c 'socat -u UDP-RECV:53 OPEN:/tmp/queries,creat,append & sleep 1; exec squid -N' >/dev/null
+{ cat "$root/egress/squid-allowlist.conf"; echo 'dns_nameservers 127.0.0.1'; } > "$CAYO_DIR/dns.conf"
+in_vm cp -q "$CAYO_DIR/dns.conf" selftest-dns:/etc/squid/squid.conf
+in_vm cp -q "$CAYO_DIR/egress/default.txt" selftest-dns:/etc/squid/allow.txt
+in_vm start selftest-dns >/dev/null; sleep 4
+ask() { in_vm exec selftest-dns bash -c "exec 3<>/dev/tcp/127.0.0.1/3128; printf 'CONNECT $1:443 HTTP/1.1\r\n\r\n' >&3; head -1 <&3"; sleep 2; }
+ask secret.off-the-list.example | grep -q ' 403 '; check "egress: the proxy refuses a host off the list" [ $? -eq 0 ]
+refuses "egress: and asks no DNS for it" in_vm exec selftest-dns grep -aq secret /tmp/queries
+ask example.org >/dev/null
+check "egress: while it does look up a host on the list" in_vm exec selftest-dns grep -aq example /tmp/queries
+in_vm rm -f selftest-dns >/dev/null
 
 # ---- a missing image -------------------------------------------------------------------------
 if in_vm image inspect cayo-image-public >/dev/null 2>&1; then
