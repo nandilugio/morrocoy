@@ -43,14 +43,18 @@ root=$(cd "$bin/.." && pwd)
 user_dir=${CAYO_DIR:-$HOME/.cayo}   # CAYO_DIR: another directory, as test/run uses
 
 # Settings, overridable in ~/.cayo/config, a shell file of these variables (README.md). Not in
-# the environment, which sets only CAYO_DIR, CAYO_NO_PROXY and the CAYO_INIT_* variables.
+# the environment, which sets only CAYO_DIR, CAYO_NO_PROXY and the CAYO_INIT_* variables: those
+# are per command, so what the environment gives wins over the file.
 CAYO_DOTFILES="$user_dir/dotfiles"          # mounted read-only into trusted and public guests
 CAYO_DOTFILES_MOUNT=/home/cayo/.dotfiles    # where guests see it
 CAYO_VM_TRUSTED_MOUNTS=                     # more host paths for cayo-vm-trusted, read-only
 CAYO_VM_TRUSTED_CPUS=4; CAYO_VM_TRUSTED_MEMORY=8   # each VM's size: CPUs, and memory in GiB
 CAYO_VM_HOSTILE_CPUS=2; CAYO_VM_HOSTILE_MEMORY=2
 CAYO_NO_PROXY=${CAYO_NO_PROXY:-}            # hosts a new guest reaches directly (its dev services)
+from_env=$(env | sed -n 's/^\(CAYO_NO_PROXY\)=.*/\1/p; s/^\(CAYO_INIT_[A-Za-z0-9_]*\)=.*/\1/p' | tr '\n' ' ')
+for var in $from_env; do eval "env_$var=\${$var-}"; done
 [ ! -f "$user_dir/config" ] || . "$user_dir/config"
+for var in $from_env; do eval "$var=\$env_$var"; done
 case $CAYO_DOTFILES in
   ''|/*) ;;                            # empty: no dotfiles
   *) die "CAYO_DOTFILES must be an absolute path, or empty for none: $CAYO_DOTFILES" ;;
@@ -400,10 +404,11 @@ remove_guest() {
 recreate_guest() {
   require_images
   ports=$(forwarded_ports)
-  # The hosts it reaches directly were given to `cayo new`; they are kept unless given again.
+  # The hosts it reaches directly were given to `cayo new`; they are kept unless the environment
+  # gives them again.
   kept=$(docker container inspect -f '{{range .Config.Env}}{{println .}}{{end}}' "$guest" \
     | sed -n 's/^no_proxy=localhost,127\.0\.0\.1,\{0,1\}//p')
-  CAYO_NO_PROXY=${CAYO_NO_PROXY:-$kept}
+  case " $from_env " in *" CAYO_NO_PROXY "*) ;; *) CAYO_NO_PROXY=$kept ;; esac
   remove_containers
   new_guest
   for port in $ports; do forward_port "$port"; done
