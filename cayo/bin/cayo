@@ -150,10 +150,12 @@ build_command() {
 # rest reads: profile, name, guest, home_volume, vm, egress, exchange_dir, allow_list.
 guest_context() {
   profile=$1; name=$2
-  # Letters, digits, dots and underscores, as Docker accepts in a name, minus '-': cayo names a
-  # guest's network, volume and sidecars by appending to the container's name.
-  matches '[A-Za-z0-9][A-Za-z0-9_.]*' "$name" \
-    || die "guest names are letters, digits, '.' and '_', and don't start with '.' or '_': $name"
+  # Lower-case letters, digits, dots and underscores: what Docker accepts in a name, minus '-'
+  # (cayo names a guest's network, volume and sidecars by appending to the container's name) and
+  # minus capitals (its allow-list and exchange directory are host files, and macOS's file system
+  # takes Shop and shop for one name). The name is also part of a hostname, the proxy's: so no
+  # empty label (two dots, a dot at the end) and no label past 63 characters.
+  matches '[A-Za-z0-9][A-Za-z0-9_.]*' "$name" || die "not a guest's name: $name"
   guest="cayo-guest-$name"           # the container; also the prefix of its network and sidecars
   home_volume="$guest-home"
   case $profile in
@@ -164,6 +166,11 @@ guest_context() {
   esac
   export DOCKER_CONTEXT="colima-$vm"
   vm_running "$vm" || die "VM $vm isn't running; start it with: cayo vm start ${vm#cayo-vm-}"
+  # The rule for a new name. A guest made under an earlier, looser one can still be worked on and
+  # removed, and brought back by `cayo new` while its home volume is there.
+  [ "$command" != new ] || docker volume inspect "$home_volume" >/dev/null 2>&1 \
+    || { matches '[a-z0-9]+([._][a-z0-9]+)*' "$name" && [ "${#name}" -le 40 ]; } \
+    || die "guest names are lower-case letters and digits, with single '.' or '_' between them, 40 characters at most: $name"
   # The profile is no part of a guest's name, so a name is one guest in its VM, and the profile it
   # was created with is recorded on its container and on its home volume. A command that names
   # another is refused: nothing meant for a guest of one profile reaches a guest of another.

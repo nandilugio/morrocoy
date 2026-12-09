@@ -53,6 +53,8 @@ a="cayo-guest-selftest.a"; b="cayo-guest-selftest_a"
 # ---- what is refused before anything is touched -----------------------------------------------
 "$cayo" >/dev/null 2>&1; is "no arguments: the usage, and exit 64" $? 64
 refuses "new: refuses a name with a '-'" "$cayo" new trusted self-test
+refuses "new: refuses a name with a capital" "$cayo" new trusted Selftest
+refuses "new: refuses a name with two dots in a row" "$cayo" new trusted self..test
 refuses "new: refuses an unknown profile" "$cayo" new friendly selftest.a
 refuses "vm: refuses an unknown VM" "$cayo" vm start cayo-vm-trusted
 

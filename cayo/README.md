@@ -101,7 +101,7 @@ cayo vm start|stop|delete <vm>              create or start a VM (trusted, hosti
                                             mounts; stop it; delete it with all its data
 ```
 
-Guest names are letters, digits, `.` and `_`: no `-`, since cayo names a guest's network, volume and sidecars by appending to the container's name, `cayo-guest-<name>`. A name is one guest in its VM, whatever its profile: `shop` can't be both a `trusted` and a `public` guest.
+Guest names are lower-case letters and digits, with single `.` or `_` between them, 40 characters at most: no `-`, since cayo names a guest's network, volume and sidecars by appending to the container's name, `cayo-guest-<name>`, and no capitals, since its allow-list and exchange directory are files on the host, where `Shop` and `shop` may be one name. A name is one guest in its VM, whatever its profile: `shop` can't be both a `trusted` and a `public` guest.
 
 A guest keeps the profile it was created with (a label on its container and on its home volume), and every command names it again. One that names another is refused, `cayo exec public shop` on a `trusted` guest for one, so a script or a broker set up for one profile never reaches a guest of another.
 
