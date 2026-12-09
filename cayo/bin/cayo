@@ -62,7 +62,8 @@ guest_image() {
   else echo cayo-image-base; fi
 }
 
-vm_running() { docker --context "colima-$1" info >/dev/null 2>&1; }
+# docker version, not info: it asks the daemon as well, and answers in a third of the time.
+vm_running() { docker --context "colima-$1" version >/dev/null 2>&1; }
 
 # The VMs. This is their one definition: what each mounts from the host, read-only unless marked
 # :w, and nothing else. Only their sizes are settings. The proxies' configuration is copied into them (start_proxy), so no VM
