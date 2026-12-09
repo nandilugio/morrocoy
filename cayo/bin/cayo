@@ -13,6 +13,7 @@
 #   cayo exec   <profile> <name> [cmd...]       run a command in it (default: a login shell)
 #   cayo port   <profile> <name> <port>[:<guest-port>]
 #                                               forward 127.0.0.1:<port> on the host to the guest
+#   cayo unport <profile> <name> <port>         stop forwarding that host port
 #   cayo reload <profile> <name>                reload its proxy, after editing its allow-list
 #   cayo denied <profile> <name>                the hosts its proxy refused, most frequent first
 #   cayo allow  <profile> <name> <host>...      add hosts to its allow-list, and reload
@@ -336,6 +337,12 @@ forward_port() {
   docker network connect "$guest" "$forwarder"
 }
 
+remove_port() {
+  printf '%s\n' "$1" | grep -Eqx '[0-9]+' || die "not a port: $1"
+  docker container inspect "$guest-port-$1" >/dev/null 2>&1 || die "port $1 isn't forwarded to $guest"
+  docker rm -f "$guest-port-$1" >/dev/null
+}
+
 # The guest's containers: itself, its proxy, its forwarders. By label, not by name: a name is a
 # pattern to grep ('.' matches any character), and one guest's would match another's.
 guest_containers() {
@@ -387,7 +394,7 @@ remove_guest() {
 # command leaves something behind for a guest that isn't there (a forwarder, an allow-list).
 require_guest() {
   docker container inspect "$guest" >/dev/null 2>&1 || die "no guest $guest"
-  case $command in recreate|stop|start) return ;; esac
+  case $command in recreate|stop|start|unport) return ;; esac
   [ "$(docker container inspect -f '{{.State.Running}}' "$guest")" = true ] \
     || die "$guest is stopped; start it with: cayo start $profile $name"
 }
@@ -561,11 +568,11 @@ case $command in
   vm)     vm_command "$@" ;;
   ls)     [ $# -eq 0 ] || usage; list_guests ;;
   build)  [ $# -eq 0 ] || usage; build_command ;;
-  new|rm|recreate|reinit|stop|start|exec|port|reload|denied|allow|disallow|verify)
+  new|rm|recreate|reinit|stop|start|exec|port|unport|reload|denied|allow|disallow|verify)
     [ $# -ge 2 ] || usage
     case $command in                   # what may follow the profile and the name
       exec|allow|disallow) ;;
-      port)       [ $# -eq 3 ] || usage ;;
+      port|unport) [ $# -eq 3 ] || usage ;;
       verify)     [ $# -le 3 ] || usage ;;
       *)          [ $# -eq 2 ] || usage ;;
     esac
@@ -580,6 +587,7 @@ case $command in
       start)    start_guest ;;
       exec)     enter_guest "$@" ;;
       port)     forward_port "$@" ;;
+      unport)   remove_port "$@" ;;
       reload)   reload_proxy ;;
       denied)   denied_hosts ;;
       allow)    allow_hosts "$@" ;;

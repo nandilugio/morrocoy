@@ -119,6 +119,10 @@ in_vm inspect -f '{{range .Config.Env}}{{println .}}{{end}}' "$a" | grep -qx 'no
 check "recreate: keeps the hosts reached directly" [ $? -eq 0 ]
 serve
 is "recreate: keeps the forwarded port" "$(curl -s -m 5 "http://127.0.0.1:$port/")" from-guest
+check "unport: stops forwarding" "$cayo" unport trusted selftest.a "$port"
+is "unport: the forwarder is gone" "$(names -a --filter "label=cayo.guest=$a")" "$a $a-proxy "
+refuses "unport: refuses a port that isn't forwarded" "$cayo" unport trusted selftest.a "$port"
+
 check "reinit: runs guest-init again" env CAYO_INIT_WORD=again "$cayo" reinit trusted selftest.a
 is "reinit: with the variables given now" "$(echo 'cat ~/init-ran' | "$cayo" exec trusted selftest.a sh)" "trusted selftest.a again"
 
