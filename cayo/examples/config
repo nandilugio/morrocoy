@@ -4,6 +4,7 @@
 # A directory mounted read-only into trusted and public guests (dotfiles, without secrets: a guest
 # reads every file in it, whatever its permissions), and where guests see it. cayo mounts its real
 # path, so it may be a link. cayo-vm-trusted mounts it too: after changing it, restart the VM.
+# An absolute path; empty for no dotfiles.
 #CAYO_DOTFILES=~/.cayo/dotfiles
 #CAYO_DOTFILES_MOUNT=/home/cayo/.dotfiles
 
@@ -19,7 +20,8 @@
 #CAYO_VM_HOSTILE_CPUS=2
 #CAYO_VM_HOSTILE_MEMORY=2
 
-# Variables named CAYO_INIT_* are passed to ~/.cayo/guest-init, here or in the environment.
+# Variables named CAYO_INIT_* are passed to ~/.cayo/guest-init, here or in the environment, which
+# wins when both give one.
 #CAYO_INIT_GIT_NAME="Your Name"
 
 # Hosts a guest reaches directly instead of through its proxy, comma-separated: a project's HTTP

@@ -1,9 +1,10 @@
 #!/bin/sh
 # test/run: exercise cayo against the running cayo-vm-trusted (and cayo-vm-hostile, if it runs).
-# It creates guests named selftest.a and selftest_a (names one pattern would confuse), checks each
-# command on them, and removes them. It uses a configuration directory of its own (CAYO_DIR), so
-# your ~/.cayo, your image layers and your guests are not involved; host port 18731 must be free.
-# It needs the network: its allow-list holds example.org. Runs shellcheck first, if installed.
+# It creates guests named selftest.a and selftest_a (names one pattern would confuse) and
+# selftest.c, checks each command on them, and removes them. It uses a configuration directory of
+# its own (CAYO_DIR), so your ~/.cayo, your image layers and your guests are not involved; host
+# port 18731 must be free. It needs the network: its allow-list holds example.org. Runs shellcheck
+# first, if installed.
 set -u
 root=$(cd "$(dirname "$0")/.." && pwd)
 cayo="$root/bin/cayo"
