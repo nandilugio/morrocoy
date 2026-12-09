@@ -458,7 +458,9 @@ forwarded_ports() {
 # learn the terminal shows 24-bit colour, and without it an editor falls back to 256.
 enter_guest() {
   [ $# -gt 0 ] || set -- sh -c 'exec "$(getent passwd cayo | cut -d: -f7)" -l'
-  if [ -t 0 ]; then tty=-it; else tty=-i; fi   # no terminal when piped to
+  # A terminal in the guest only when both ends here are one: with the output piped or captured,
+  # a terminal would end its lines in a carriage return and merge stderr into it.
+  if [ -t 0 ] && [ -t 1 ]; then tty=-it; else tty=-i; fi
   exec docker exec "$tty" -e COLORTERM -w /home/cayo/src "$guest" "$@"
 }
 

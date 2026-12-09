@@ -113,6 +113,11 @@ refuses "denied: fails for a guest that doesn't exist" "$cayo" denied trusted se
 refuses "exec: refuses the guest under another profile" "$cayo" exec public selftest.a true
 is "exec: without a command, a login shell in ~/src" "$(echo pwd | "$cayo" exec trusted selftest.a)" /home/cayo/src
 "$cayo" exec trusted selftest.a sh -c 'exit 7'; is "exec: returns the command's status" $? 7
+# With a terminal for input (script provides one) and the output piped: no carriage returns. The
+# count is the digits of script's last line, which also carries the terminal's own echo.
+tty_run() { if script -q /dev/null true >/dev/null 2>&1; then script -q /dev/null sh -c "$1"; else script -qc "$1" /dev/null; fi; }
+is "exec: piped output has no carriage returns, even from a terminal" \
+  "$(tty_run "'$cayo' exec trusted selftest.a echo x | od -c | grep -c '\\\\r'" </dev/null | tail -n 1 | tr -dc 0-9)" 0
 is "exec: works without a terminal" "$(echo 'echo piped' | "$cayo" exec trusted selftest.a sh)" piped
 echo 'git init -q ~/src/r && git -C ~/src/r -c user.name=t -c user.email=t@example.org commit -q --allow-empty -m one' \
   | "$cayo" exec trusted selftest.a sh
