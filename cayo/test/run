@@ -136,6 +136,10 @@ refuses "rm: its empty exchange directory is gone" [ -e "$HOME/cayo-exchange/$vm
 is "rm: the look-alike guest is untouched" "$(names --filter "label=cayo.guest=$b")" "$b $b-proxy "
 refuses "rm: refuses a guest that doesn't exist" sh -c "echo y | '$cayo' rm trusted selftest.a"
 echo y | "$cayo" rm trusted selftest_a >/dev/null 2>&1
+in_vm network create cayo-guest-selftest.c >/dev/null
+"$cayo" new trusted selftest.c 2>&1 | grep -q 'left from an earlier attempt'
+check "new: names a network left by a failed attempt" [ $? -eq 0 ]
+in_vm network rm cayo-guest-selftest.c >/dev/null
 in_vm volume create --label cayo.profile=trusted cayo-guest-selftest.c-home >/dev/null
 refuses "new: refuses a home volume left by another profile's guest" "$cayo" new public selftest.c
 in_vm volume rm cayo-guest-selftest.c-home >/dev/null

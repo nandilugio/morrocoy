@@ -376,7 +376,7 @@ require_guest() {
 
 # A new guest's name must be free: of a container, and of what a failed `cayo new` left behind.
 require_free() {
-  ! docker inspect "$guest" >/dev/null 2>&1 || die "$guest exists"
+  ! docker container inspect "$guest" >/dev/null 2>&1 || die "$guest exists"
   ! docker network inspect "$guest" >/dev/null 2>&1 \
     || die "a network $guest is left from an earlier attempt; clear it with: cayo rm $profile $name"
 }
