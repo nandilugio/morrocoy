@@ -234,7 +234,6 @@ denied_hosts() {
 
 allow_hosts() {
   [ "$egress" = allowlist ] || die "$guest has no allow-list (profile $profile)"
-  [ $# -gt 0 ] || usage
   for host in "$@"; do
     # A hostname, or .domain for its subdomains too: nothing Squid could read as anything else.
     printf '%s\n' "$host" | grep -Eqx '\.?[A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?(\.[A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?)+' \
@@ -250,7 +249,6 @@ allow_hosts() {
 # connection on; one already open stays until it closes.
 disallow_hosts() {
   [ "$egress" = allowlist ] || die "$guest has no allow-list (profile $profile)"
-  [ $# -gt 0 ] || usage
   for host in "$@"; do
     grep -qxF -e "$host" "$allow_list" || die "$host isn't on $guest's allow-list"
   done
@@ -596,10 +594,11 @@ case $command in
   new|rm|recreate|reinit|stop|start|exec|port|unport|reload|denied|allow|disallow|verify)
     [ $# -ge 2 ] || usage
     case $command in                   # what may follow the profile and the name
-      exec|allow|disallow) ;;
-      port|unport) [ $# -eq 3 ] || usage ;;
-      verify)     [ $# -le 3 ] || usage ;;
-      *)          [ $# -eq 2 ] || usage ;;
+      exec)           ;;
+      allow|disallow) [ $# -ge 3 ] || usage ;;
+      port|unport)    [ $# -eq 3 ] || usage ;;
+      verify)         [ $# -le 3 ] || usage ;;
+      *)              [ $# -eq 2 ] || usage ;;
     esac
     guest_context "$1" "$2"; shift 2
     case $command in new|rm) ;; *) require_guest ;; esac
