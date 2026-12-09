@@ -105,6 +105,8 @@ Guest names are lower-case letters and digits, with single `.` or `_` between th
 
 A guest keeps the profile it was created with (a label on its container and on its home volume), and every command names it again. One that names another is refused, `cayo exec public shop` on a `trusted` guest for one, so a script or a broker set up for one profile never reaches a guest of another.
 
+`cayo new` takes over what is already there under a guest's name, and says so: a home volume and a network (what a `cayo recreate` that failed halfway leaves, so `cayo new` is how to bring that guest back), an allow-list, files in its exchange directory.
+
 `cayo rm` asks first: the home volume is the only copy of whatever in the guest was never fetched or pushed. The guest's allow-list goes with it, so a later guest of the same name starts from the default; its exchange directory is removed only if empty, and its network only if no other container (a dev service) is still on it.
 
 ## How it works

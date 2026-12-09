@@ -154,6 +154,12 @@ in_vm inspect -f '{{range .Config.Env}}{{println .}}{{end}}' "$a" | grep -qx 'no
 check "recreate: keeps the hosts reached directly" [ $? -eq 0 ]
 serve
 is "recreate: keeps the forwarded port" "$(curl -s -m 5 "http://127.0.0.1:$port/")" from-guest
+# A recreate that stopped after removing the containers: the home volume and the network remain.
+echo 'touch ~/kept' | "$cayo" exec trusted selftest.a sh
+in_vm rm -f "$a" "$a-port-$port" >/dev/null   # its proxy stays too, as when the guest failed to start
+check "new: brings back a guest whose recreate stopped halfway" env CAYO_INIT_WORD=hello "$cayo" new trusted selftest.a
+check "new: on its home volume" "$cayo" exec trusted selftest.a test -e /home/cayo/kept
+check "port: forwards it again" "$cayo" port trusted selftest.a "$port:8000"
 check "unport: stops forwarding" "$cayo" unport trusted selftest.a "$port"
 is "unport: the forwarder is gone" "$(names -a --filter "label=cayo.guest=$a")" "$a $a-proxy "
 refuses "unport: refuses a port that isn't forwarded" "$cayo" unport trusted selftest.a "$port"
@@ -232,9 +238,11 @@ mv "$CAYO_DIR/guest-init.kept" "$CAYO_DIR/guest-init"
 echo y | "$cayo" rm trusted selftest.c >/dev/null 2>&1
 
 # ---- what a failed attempt leaves behind -------------------------------------------------------
+in_vm network create cayo-guest-selftest.c >/dev/null   # not internal: it has a route out
+refuses "new: a network left under its name is taken over, and the checks catch a wrong one" "$cayo" new trusted selftest.c
+echo y | "$cayo" rm trusted selftest.c >/dev/null 2>&1
+refuses "rm: clears the network with the rest" in_vm network inspect cayo-guest-selftest.c
 in_vm network create cayo-guest-selftest.c >/dev/null
-"$cayo" new trusted selftest.c 2>&1 | grep -q 'left from an earlier attempt'
-check "new: names a network left by a failed attempt" [ $? -eq 0 ]
 echo y | "$cayo" rm trusted selftest.c >/dev/null 2>&1
 refuses "rm: clears a network that is all that is left" in_vm network inspect cayo-guest-selftest.c
 in_vm volume create --label cayo.profile=trusted cayo-guest-selftest.c-home >/dev/null

@@ -199,11 +199,22 @@ require_guest() {
     || die "$guest is stopped; start it with: cayo start $profile $name"
 }
 
-# A new guest's name must be free: of a container, and of what a failed `cayo new` left behind.
+# A new guest's name must be free of a container; a proxy or forwarders left under it, by an
+# attempt that failed, are removed before the new ones are made. What else may be there is taken
+# over, and said: a home volume and a network, left by a `cayo recreate` that failed halfway or by
+# `cayo rm` keeping a network that dev services were on; an allow-list or exchange files, left by
+# a guest that went without `cayo rm` (its VM was deleted, say). The checks that follow are what
+# says whether the result is sound.
 require_free() {
   ! docker container inspect "$guest" >/dev/null 2>&1 || die "$guest exists"
+  ! docker volume inspect "$home_volume" >/dev/null 2>&1 \
+    || echo "cayo: $guest starts on a home volume that was already there"
   ! docker network inspect "$guest" >/dev/null 2>&1 \
-    || die "a network $guest is left from an earlier attempt; clear it with: cayo rm $profile $name"
+    || echo "cayo: $guest starts on a network that was already there (with whatever else is on it)"
+  [ "$egress" != allowlist ] || [ ! -f "$allow_list" ] \
+    || echo "cayo: $guest starts with the allow-list that was already there, $allow_list"
+  [ -z "$(ls -A "$exchange_dir" 2>/dev/null)" ] \
+    || echo "cayo: $guest starts with files already in its exchange directory, $exchange_dir"
 }
 
 # The images a guest needs, checked before anything is created or removed for it.
@@ -435,8 +446,11 @@ recreate_guest() {
   kept=$(docker container inspect -f '{{range .Config.Env}}{{println .}}{{end}}' "$guest" \
     | sed -n 's/^no_proxy=localhost,127\.0\.0\.1,\{0,1\}//p')
   case " $from_env " in *" CAYO_NO_PROXY "*) ;; *) CAYO_NO_PROXY=$kept ;; esac
+  # From here until the new guest stands, a failure leaves the home volume without its guest.
+  trap 'echo "cayo: recreate stopped halfway. This brings $guest back on its home volume: ${CAYO_NO_PROXY:+CAYO_NO_PROXY=$CAYO_NO_PROXY }cayo new $profile $name${ports:+ (then forward its ports again: $(echo $ports))}" >&2' EXIT
   remove_containers
   new_guest
+  trap - EXIT
   unforwarded=
   for port in $ports; do (forward_port "$port") || unforwarded="$unforwarded $port"; done
   [ -z "$unforwarded" ] || echo "cayo: these ports of $guest are no longer forwarded:$unforwarded" >&2
@@ -681,7 +695,7 @@ case $command in
     guest_context "$1" "$2"; shift 2
     case $command in new|rm) ;; *) require_guest ;; esac
     case $command in
-      new)      require_free; require_images; new_guest; verify_new; guest_init ;;
+      new)      require_free; require_images; remove_containers; new_guest; verify_new; guest_init ;;
       rm)       remove_guest ;;
       recreate) recreate_guest ;;
       reinit)   reinit_guest ;;
