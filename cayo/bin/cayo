@@ -66,8 +66,8 @@ guest_image() {
 vm_running() { docker --context "colima-$1" version >/dev/null 2>&1; }
 
 # The VMs. This is their one definition: what each mounts from the host, read-only unless marked
-# :w, and nothing else. Only their sizes are settings. The proxies' configuration is copied into them (start_proxy), so no VM
-# mounts it.
+# :w, and nothing else. Only their sizes are settings. The proxies' configuration is copied into
+# them (start_proxy), so no VM mounts it.
 vm_start() {
   vm=$1; exchange_root="$HOME/cayo-exchange/$vm"
   case $vm in
@@ -128,7 +128,8 @@ build_command() {
 # ---- Guests ----------------------------------------------------------------------------------
 
 # The guest a command works on, from its profile and name; the VM it runs in (hostile guests never
-# share one with the others), selected for every docker command that follows.
+# share one with the others), selected for every docker command that follows. It sets what the
+# rest reads: profile, name, guest, home_volume, vm, egress, exchange_dir, allow_list.
 guest_context() {
   profile=$1; name=$2
   # Letters, digits, dots and underscores, as Docker accepts in a name, minus '-': cayo names a
@@ -470,8 +471,8 @@ verify_guest() (
   fi
 
   # Its sidecars are on a network with a route out: they must not pass packets on.
-  for sidecar in $(docker ps --filter "label=cayo.guest=$guest" --format '{{.Names}}' | grep -vxF "$guest"); do
-    [ "$(docker exec "$sidecar" cat /proc/sys/net/ipv4/ip_forward)" = 0 ]; result $? "$sidecar doesn't forward packets"
+  for other in $(docker ps --filter "label=cayo.guest=$guest" --format '{{.Names}}' | grep -vxF "$guest"); do
+    [ "$(docker exec "$other" cat /proc/sys/net/ipv4/ip_forward)" = 0 ]; result $? "$other doesn't forward packets"
   done
 
   # Everything else, from inside the guest.
