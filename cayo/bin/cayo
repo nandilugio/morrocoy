@@ -305,7 +305,6 @@ reinit_guest() {
 # on an internal network) and attached to the guest's network. colima forwards the published port
 # to the host's 127.0.0.1.
 forward_port() {
-  [ -n "${1:-}" ] || usage
   host_port=${1%%:*}; guest_port=${1#*:}
   forwarder="$guest-port-$host_port"
   ! docker inspect "$forwarder" >/dev/null 2>&1 || die "port $host_port is already forwarded"
@@ -536,10 +535,16 @@ list_guests() {
 command=$1; shift
 case $command in
   vm)     vm_command "$@" ;;
-  ls)     list_guests ;;
-  build)  build_command ;;
+  ls)     [ $# -eq 0 ] || usage; list_guests ;;
+  build)  [ $# -eq 0 ] || usage; build_command ;;
   new|rm|recreate|reinit|stop|start|exec|port|reload|denied|allow|verify)
     [ $# -ge 2 ] || usage
+    case $command in                   # what may follow the profile and the name
+      exec|allow) ;;
+      port)       [ $# -eq 3 ] || usage ;;
+      verify)     [ $# -le 3 ] || usage ;;
+      *)          [ $# -eq 2 ] || usage ;;
+    esac
     guest_context "$1" "$2"; shift 2
     case $command in new|rm) ;; *) require_guest ;; esac
     case $command in

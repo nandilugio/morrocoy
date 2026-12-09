@@ -55,6 +55,8 @@ check "new: the allow-list starts as default.txt" cmp -s "$CAYO_DIR/egress/defau
 is "new: guest-init ran in the guest, with its variables" "$(echo 'cat ~/init-ran' | "$cayo" exec trusted selftest.a sh)" "trusted selftest.a hello"
 is "ls: lists the VM, running" "$("$cayo" ls | grep -c '^cayo-vm-trusted  running$')" 1
 is "ls: lists the guest under it, with its profile and state" "$("$cayo" ls | awk '$2 == "selftest.a" { print $1, $3 }')" "trusted running"
+refuses "an argument too many is refused" "$cayo" stop trusted selftest.a now
+is "and nothing was done" "$(names --filter "label=cayo.guest=$a")" "$a $a-proxy "
 refuses "new: refuses a name that is taken" "$cayo" new trusted selftest.a
 refuses "new: also for another profile" "$cayo" new public selftest.a
 check "new: a second guest, with a look-alike name" "$cayo" new trusted selftest_a
