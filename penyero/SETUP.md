@@ -19,8 +19,8 @@ installing it, its VMs, guests, egress, image, the git review flow, dev services
 verification. It meets the deployment contract (SPEC.md §4):
 
 1. **Separation.** Guests run in colima VMs that mount only their exchange directories and,
-   read-only (enforced by the host), the human's dotfiles and whatever `CAYO_VM_MOUNTS` adds
-   (clean clones for compose). Nothing of `~/.penyero` is visible to them.
+   read-only (enforced by the host), the human's dotfiles and whatever `CAYO_VM_TRUSTED_MOUNTS`
+   adds (clean clones for compose). Nothing of `~/.penyero` is visible to them.
 2. **A way to run a program inside a guest:** `cayo exec <profile> <name>`, the `guest_exec` of
    §3.
 3. **No path back.** Guests get no runtime socket, no capabilities, no privilege escalation and no

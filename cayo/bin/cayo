@@ -38,7 +38,7 @@ user_dir=${CAYO_DIR:-$HOME/.cayo}   # CAYO_DIR: another directory, as test/run u
 # Settings, overridable in ~/.cayo/config, a shell file of these variables (README.md).
 CAYO_DOTFILES="$user_dir/dotfiles"          # mounted read-only into trusted and public guests
 CAYO_DOTFILES_MOUNT=/home/cayo/.dotfiles    # where guests see it
-CAYO_VM_MOUNTS=                             # more host paths for cayo-vm-trusted, read-only
+CAYO_VM_TRUSTED_MOUNTS=                     # more host paths for cayo-vm-trusted, read-only
 CAYO_VM_TRUSTED_CPUS=4; CAYO_VM_TRUSTED_MEMORY=8   # each VM's size: CPUs, and memory in GiB
 CAYO_VM_HOSTILE_CPUS=2; CAYO_VM_HOSTILE_MEMORY=2
 CAYO_NO_PROXY=${CAYO_NO_PROXY:-}            # hosts a new guest reaches directly (its dev services)
@@ -66,7 +66,7 @@ vm_start() {
     cayo-vm-trusted)
       set -- --cpus "$CAYO_VM_TRUSTED_CPUS" --memory "$CAYO_VM_TRUSTED_MEMORY" --mount "$exchange_root:w"
       dotfiles=$(dotfiles_path); [ -z "$dotfiles" ] || set -- "$@" --mount "$dotfiles"
-      for path in $CAYO_VM_MOUNTS; do set -- "$@" --mount "$path"; done ;;
+      for path in $CAYO_VM_TRUSTED_MOUNTS; do set -- "$@" --mount "$path"; done ;;
     cayo-vm-hostile)
       set -- --cpus "$CAYO_VM_HOSTILE_CPUS" --memory "$CAYO_VM_HOSTILE_MEMORY" --mount "$exchange_root:w" ;;
   esac

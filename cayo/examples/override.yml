@@ -2,7 +2,8 @@
 # no published ports (README.md, Dev services). From the project's clean clone, at a reviewed commit:
 #   docker --context colima-cayo-vm-trusted compose -f docker-compose.yml -f ~/.cayo/overrides/<project>.yml up -d
 # Create the guest first: it creates the network. Every service gets the same three lines. Files
-# the compose file bind-mounts from the clean clone must be in the VM's mounts (CAYO_VM_MOUNTS).
+# the compose file bind-mounts from the clean clone must be in the VM's mounts
+# (CAYO_VM_TRUSTED_MOUNTS).
 # cap_drop NET_RAW: the guest can often run code in a dev service, and raw sockets are how a
 # container sends packets it isn't meant to (it costs the service only `ping`).
 services:
