@@ -433,52 +433,9 @@ enter_guest() {
 
 # ---- Verification -----------------------------------------------------------------------------
 
-# verify [allowed-url]: check the guest against README.md's checklist. The container's shape is
-# checked from the host with docker inspect. The rest runs inside the guest, from a script piped
-# to its shell: the host only reads what it prints. allowed-url is a URL the guest's allow-list
-# should let through; without it, that check is skipped. Fails if any check does. The checklist's
-# manual items (the VM's mounts, a dev server on a forwarded port, git push being refused) stay
-# manual. A subshell without -e: a failing check is reported and counted, not fatal.
-verify_guest() (
-  set +e
-  allowed=${1:-}
-  dotfiles=; [ -z "$(guest_dotfiles)" ] || dotfiles=$CAYO_DOTFILES_MOUNT   # where the guest sees them
-  fails=0
-  host_address=192.168.5.2           # the host, as containers in colima's VMs reach it
-
-  result() { if [ "$1" -eq 0 ]; then echo "ok    $2"; else echo "FAIL  $2"; fails=$((fails + 1)); fi; }
-  inspect() { docker container inspect -f "$1" "$guest"; }
-
-  # The container's shape.
-  [ "$(inspect '{{.HostConfig.Privileged}}')" = false ]; result $? "not privileged"
-  inspect '{{json .HostConfig.CapDrop}}' | grep -q '"ALL"'; result $? "all capabilities dropped"
-  inspect '{{json .HostConfig.SecurityOpt}}' | grep -q 'no-new-privileges:true'; result $? "no-new-privileges"
-  [ "$(inspect '{{.HostConfig.PidMode}}')" != host ]; result $? "own PID namespace"
-  # shellcheck disable=SC2251 # the status is what result reports
-  ! inspect '{{range .Mounts}}{{.Source}} {{end}}' | grep -q 'docker.sock'; result $? "no runtime socket mounted"
-  mounts=$(inspect '{{range .Mounts}}{{.Destination}} {{end}}')
-  expected="/home/cayo /home/cayo/exchange${dotfiles:+ $dotfiles}"
-  [ "$(echo "$mounts" | tr ' ' '\n' | grep . | sort | tr '\n' ' ')" = \
-    "$(echo "$expected" | tr ' ' '\n' | sort | tr '\n' ' ')" ]; result $? "mounts are exactly: $expected"
-  networks=$(inspect '{{range $k, $v := .NetworkSettings.Networks}}{{$k}} {{end}}')
-  case $profile in
-    hostile-sample) [ "$networks" = "none " ]; result $? "no network" ;;
-    *) [ "$networks" = "$guest " ]; result $? "only on its internal network ($guest)" ;;
-  esac
-  if [ -n "$dotfiles" ]; then
-    [ "$(inspect "{{range .Mounts}}{{if eq .Destination \"$dotfiles\"}}{{.RW}}{{end}}{{end}}")" = false ]
-    result $? "dotfiles mounted read-only"
-  fi
-
-  # Its sidecars are on a network with a route out: they must not pass packets on.
-  for other in $(docker ps --filter "label=cayo.guest=$guest" --format '{{.Names}}' | grep -vxF "$guest"); do
-    [ "$(docker exec "$other" cat /proc/sys/net/ipv4/ip_forward)" = 0 ]; result $? "$other doesn't forward packets"
-  done
-
-  # Everything else, from inside the guest.
-  others=$(docker ps -a --filter label=cayo.guest --format '{{.Names}} {{.Label "cayo.guest"}}' \
-    | awk -v own="$guest" '$2 != own { printf "%s ", $1 }')                 # not its own sidecars
-  guest_checks() { cat <<'EOF'
+# What verify checks from inside the guest: a script for its shell, which prints a line per check.
+# It gets PROFILE, ALLOWED, OTHERS, HOST_ADDRESS and DOTFILES in its environment.
+guest_checks() { cat <<'EOF'
 result() { if [ "$1" -eq 0 ]; then echo "ok    $2"; else echo "FAIL  $2"; fi; }
 quietly() { "$@" >/dev/null 2>&1; }
 # The proxy's answer, not just a failure: a network that blocks the host would also fail.
@@ -526,7 +483,53 @@ for o in $OTHERS; do
   ! quietly getent hosts "$o"; result $? "another guest's container doesn't resolve ($o)"
 done
 EOF
-  }
+}
+
+# verify [allowed-url]: check the guest against README.md's checklist. The container's shape is
+# checked from the host with docker inspect. The rest runs inside the guest, from a script piped
+# to its shell: the host only reads what it prints. allowed-url is a URL the guest's allow-list
+# should let through; without it, that check is skipped. Fails if any check does. The checklist's
+# manual items (the VM's mounts, a dev server on a forwarded port, git push being refused) stay
+# manual. A subshell without -e: a failing check is reported and counted, not fatal.
+verify_guest() (
+  set +e
+  allowed=${1:-}
+  dotfiles=; [ -z "$(guest_dotfiles)" ] || dotfiles=$CAYO_DOTFILES_MOUNT   # where the guest sees them
+  fails=0
+  host_address=192.168.5.2           # the host, as containers in colima's VMs reach it
+
+  result() { if [ "$1" -eq 0 ]; then echo "ok    $2"; else echo "FAIL  $2"; fails=$((fails + 1)); fi; }
+  inspect() { docker container inspect -f "$1" "$guest"; }
+
+  # The container's shape.
+  [ "$(inspect '{{.HostConfig.Privileged}}')" = false ]; result $? "not privileged"
+  inspect '{{json .HostConfig.CapDrop}}' | grep -q '"ALL"'; result $? "all capabilities dropped"
+  inspect '{{json .HostConfig.SecurityOpt}}' | grep -q 'no-new-privileges:true'; result $? "no-new-privileges"
+  [ "$(inspect '{{.HostConfig.PidMode}}')" != host ]; result $? "own PID namespace"
+  # shellcheck disable=SC2251 # the status is what result reports
+  ! inspect '{{range .Mounts}}{{.Source}} {{end}}' | grep -q 'docker.sock'; result $? "no runtime socket mounted"
+  mounts=$(inspect '{{range .Mounts}}{{.Destination}} {{end}}')
+  expected="/home/cayo /home/cayo/exchange${dotfiles:+ $dotfiles}"
+  [ "$(echo "$mounts" | tr ' ' '\n' | grep . | sort | tr '\n' ' ')" = \
+    "$(echo "$expected" | tr ' ' '\n' | sort | tr '\n' ' ')" ]; result $? "mounts are exactly: $expected"
+  networks=$(inspect '{{range $k, $v := .NetworkSettings.Networks}}{{$k}} {{end}}')
+  case $profile in
+    hostile-sample) [ "$networks" = "none " ]; result $? "no network" ;;
+    *) [ "$networks" = "$guest " ]; result $? "only on its internal network ($guest)" ;;
+  esac
+  if [ -n "$dotfiles" ]; then
+    [ "$(inspect "{{range .Mounts}}{{if eq .Destination \"$dotfiles\"}}{{.RW}}{{end}}{{end}}")" = false ]
+    result $? "dotfiles mounted read-only"
+  fi
+
+  # Its sidecars are on a network with a route out: they must not pass packets on.
+  for other in $(docker ps --filter "label=cayo.guest=$guest" --format '{{.Names}}' | grep -vxF "$guest"); do
+    [ "$(docker exec "$other" cat /proc/sys/net/ipv4/ip_forward)" = 0 ]; result $? "$other doesn't forward packets"
+  done
+
+  # Everything else, from inside the guest.
+  others=$(docker ps -a --filter label=cayo.guest --format '{{.Names}} {{.Label "cayo.guest"}}' \
+    | awk -v own="$guest" '$2 != own { printf "%s ", $1 }')                 # not its own sidecars
   out=$(guest_checks | docker exec -i -e PROFILE="$profile" -e ALLOWED="$allowed" -e OTHERS="$others" \
     -e HOST_ADDRESS="$host_address" -e DOTFILES="$dotfiles" "$guest" sh -s)
   echo "$out"
