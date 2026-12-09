@@ -69,6 +69,10 @@ check "allow: adds a host" "$cayo" allow trusted selftest.a example.com
 is "allow: the proxy lets it through, reloaded" "$(connect trusted https://example.com selftest.a)" 200
 refuses "allow: refuses what isn't a hostname" "$cayo" allow trusted selftest.a 'a b'
 is "allow: the other guest's list is its own" "$(connect trusted https://example.com selftest_a)" 403
+check "disallow: takes a host off" "$cayo" disallow trusted selftest.a example.com
+is "disallow: the proxy refuses it again" "$(connect trusted https://example.com selftest.a)" 403
+is "disallow: the rest of the list stays" "$(connect trusted https://example.org selftest.a)" 200
+refuses "disallow: refuses a host that isn't on the list" "$cayo" disallow trusted selftest.a example.com
 
 # ---- port, exec ------------------------------------------------------------------------------
 check "port: forwards a host port" "$cayo" port trusted selftest.a "$port:8000"

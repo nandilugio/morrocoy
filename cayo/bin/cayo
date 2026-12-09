@@ -15,6 +15,7 @@
 #   cayo reload <profile> <name>                reload its proxy, after editing its allow-list
 #   cayo denied <profile> <name>                the hosts its proxy refused, most frequent first
 #   cayo allow  <profile> <name> <host>...      add hosts to its allow-list, and reload
+#   cayo disallow <profile> <name> <host>...    take hosts off it, and reload
 #   cayo verify <profile> <name> [allowed-url]  check it against README.md's checklist
 #   cayo build                                  rebuild the guest and sidecar images in each
 #                                               running VM, on an updated base
@@ -25,7 +26,7 @@
 # keeps the one it was created with, and every command names it again: a wrong one is refused.
 set -eu
 
-usage() { sed -n '3,22p' "$0" | sed 's/^# \{0,1\}//' >&2; exit 64; }
+usage() { sed -n '3,/^# Profiles are/p' "$0" | sed '$d; s/^# \{0,1\}//' >&2; exit 64; }
 die() { echo "cayo: $*" >&2; exit 1; }
 vms="cayo-vm-trusted cayo-vm-hostile"   # as colima and Docker know them; commands say trusted, hostile
 
@@ -235,6 +236,21 @@ allow_hosts() {
   done
   for host in "$@"; do
     grep -qxF "$host" "$allow_list" || printf '%s\n' "$host" >> "$allow_list"
+  done
+  reload_proxy
+}
+
+# Each host must be on the list as given: a line of its own. The proxy refuses it from the next
+# connection on; one already open stays until it closes.
+disallow_hosts() {
+  [ "$egress" = allowlist ] || die "$guest has no allow-list (profile $profile)"
+  [ $# -gt 0 ] || usage
+  for host in "$@"; do
+    grep -qxF -e "$host" "$allow_list" || die "$host isn't on $guest's allow-list"
+  done
+  for host in "$@"; do
+    kept=$(grep -vxF -e "$host" "$allow_list" || true)
+    printf '%s\n' "$kept" > "$allow_list"
   done
   reload_proxy
 }
@@ -540,10 +556,10 @@ case $command in
   vm)     vm_command "$@" ;;
   ls)     [ $# -eq 0 ] || usage; list_guests ;;
   build)  [ $# -eq 0 ] || usage; build_command ;;
-  new|rm|recreate|reinit|stop|start|exec|port|reload|denied|allow|verify)
+  new|rm|recreate|reinit|stop|start|exec|port|reload|denied|allow|disallow|verify)
     [ $# -ge 2 ] || usage
     case $command in                   # what may follow the profile and the name
-      exec|allow) ;;
+      exec|allow|disallow) ;;
       port)       [ $# -eq 3 ] || usage ;;
       verify)     [ $# -le 3 ] || usage ;;
       *)          [ $# -eq 2 ] || usage ;;
@@ -562,6 +578,7 @@ case $command in
       reload)   reload_proxy ;;
       denied)   denied_hosts ;;
       allow)    allow_hosts "$@" ;;
+      disallow) disallow_hosts "$@" ;;
       verify)   verify_guest "$@" ;;
     esac ;;
   *)      usage ;;

@@ -90,6 +90,7 @@ cayo port   <profile> <name> <port>[:<guest-port>]
 cayo reload <profile> <name>                reload its proxy, after editing its allow-list
 cayo denied <profile> <name>                the hosts its proxy refused, most frequent first
 cayo allow  <profile> <name> <host>...      add hosts to its allow-list, and reload
+cayo disallow <profile> <name> <host>...    take hosts off it, and reload
 cayo verify <profile> <name> [allowed-url]  check it against the checklist (Verification)
 cayo build                                  rebuild the guest and sidecar images in each
                                             running VM, on an updated base
@@ -166,6 +167,8 @@ Allowing a host, with the guest running:
 1. `cayo denied trusted shop` lists the hosts its proxy refused (`cayo verify`'s own probes show up there too).
 2. Decide: the exact name rather than a whole domain, and whether the host stores data for any account (below).
 3. `cayo allow trusted shop api.example.com` adds it and reloads the proxy; nothing restarts. Editing the file and running `cayo reload` does the same, but `cayo allow` also checks each entry is a hostname: Squid reads every word on a line as a separate name.
+
+`cayo disallow trusted shop api.example.com` takes a host off again: the proxy refuses it from the next connection on, while one that is already open stays until it closes.
 
 Start lists as empty as the work allows. A host that stores data for whoever authenticates (a code host, a package registry, a model API used with someone else's key) can carry data out, and in `trusted` the list also decides what strangers' text the agent reads. Prefer exact names: `github.com` rather than `.github.com`, which would also allow `gist.github.com`; `pypi.org` without the dot excludes `upload.pypi.org`, and pip downloads from `files.pythonhosted.org`.
 
