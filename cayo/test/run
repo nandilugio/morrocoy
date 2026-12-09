@@ -235,7 +235,9 @@ in_vm volume rm cayo-guest-selftest.c-home >/dev/null
 # ---- hostile profiles, when their VM runs ----------------------------------------------------
 vm="cayo-vm-hostile"
 if in_vm info >/dev/null 2>&1; then
-  check "hostile-web: new" env CAYO_INIT_WORD=secret "$cayo" new hostile-web selftest.a
+  check "hostile-web: new" env CAYO_INIT_WORD=secret CAYO_NO_PROXY=my-service "$cayo" new hostile-web selftest.a
+  in_vm inspect -f '{{range .Config.Env}}{{println .}}{{end}}' cayo-guest-selftest.a | grep -q my-service
+  refuses "hostile-web: gets none of the user's directly reached hosts" [ $? -eq 0 ]
   refuses "hostile-web: guest-init never runs" in_vm exec cayo-guest-selftest.a test -e /home/cayo/init-ran
   refuses "hostile-web: has no allow-list to add to" "$cayo" allow hostile-web selftest.a example.com
   refuses "hostile-web: reinit is refused" "$cayo" reinit hostile-web selftest.a

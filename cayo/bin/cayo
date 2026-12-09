@@ -331,7 +331,10 @@ new_guest() {
       || docker network create --internal "$guest" >/dev/null   # recreate finds it there
     start_proxy
     proxy="http://$guest-proxy:3128"
-    no_proxy="localhost,127.0.0.1${CAYO_NO_PROXY:+,$CAYO_NO_PROXY}"
+    # The hosts reached directly name the user's services: like everything of the user's, not
+    # for a hostile guest.
+    case $profile in hostile-*) direct= ;; *) direct=$CAYO_NO_PROXY ;; esac
+    no_proxy="localhost,127.0.0.1${direct:+,$direct}"
     set -- "$@" --network "$guest" \
       -e "http_proxy=$proxy" -e "https_proxy=$proxy" -e "HTTP_PROXY=$proxy" -e "HTTPS_PROXY=$proxy" \
       -e "no_proxy=$no_proxy" -e "NO_PROXY=$no_proxy"
