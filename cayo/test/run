@@ -33,6 +33,7 @@ mkdir -p "$CAYO_DIR/egress"
 echo example.org > "$CAYO_DIR/egress/default.txt"
 echo 'echo "$CAYO_PROFILE $CAYO_NAME $CAYO_INIT_WORD" > "$HOME/init-ran"' > "$CAYO_DIR/guest-init"
 remove_guests() {
+  docker --context colima-cayo-vm-trusted rm -f selftest-svc >/dev/null 2>&1
   for g in "trusted selftest.a" "trusted selftest_a" "public selftest.c" \
            "hostile-web selftest.a" "hostile-sample selftest.c"; do
     # shellcheck disable=SC2086 # profile and name
@@ -131,7 +132,9 @@ in_vm kill "$a-proxy" >/dev/null; in_vm start "$a-proxy" >/dev/null; sleep 3
 is "a killed proxy starts again (stale PID file)" "$(connect trusted https://example.org selftest.a)" 200
 
 # ---- recreate --------------------------------------------------------------------------------
-check "recreate" "$cayo" recreate trusted selftest.a
+in_vm run -d --name selftest-svc --network "$a" cayo-image-base sleep 300 >/dev/null   # a dev service
+check "recreate, with another container on its network" "$cayo" recreate trusted selftest.a
+in_vm rm -f selftest-svc >/dev/null
 is "recreate: keeps the home volume" "$(echo 'cat ~/init-ran' | "$cayo" exec trusted selftest.a sh)" "trusted selftest.a hello"
 in_vm inspect -f '{{range .Config.Env}}{{println .}}{{end}}' "$a" | grep -qx 'no_proxy=localhost,127.0.0.1,app-search'
 check "recreate: keeps the hosts reached directly" [ $? -eq 0 ]
@@ -193,7 +196,8 @@ echo y | "$cayo" rm trusted selftest.c >/dev/null 2>&1
 in_vm network create cayo-guest-selftest.c >/dev/null
 "$cayo" new trusted selftest.c 2>&1 | grep -q 'left from an earlier attempt'
 check "new: names a network left by a failed attempt" [ $? -eq 0 ]
-in_vm network rm cayo-guest-selftest.c >/dev/null
+echo y | "$cayo" rm trusted selftest.c >/dev/null 2>&1
+refuses "rm: clears a network that is all that is left" in_vm network inspect cayo-guest-selftest.c
 in_vm volume create --label cayo.profile=trusted cayo-guest-selftest.c-home >/dev/null
 refuses "new: refuses a home volume left by another profile's guest" "$cayo" new public selftest.c
 in_vm volume rm cayo-guest-selftest.c-home >/dev/null

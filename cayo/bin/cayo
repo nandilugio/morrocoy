@@ -318,7 +318,8 @@ new_guest() {
   if [ "$egress" = none ]; then
     set -- "$@" --network none
   else
-    docker network create --internal "$guest" >/dev/null
+    docker network inspect "$guest" >/dev/null 2>&1 \
+      || docker network create --internal "$guest" >/dev/null   # recreate finds it there
     start_proxy
     proxy="http://$guest-proxy:3128"
     no_proxy="localhost,127.0.0.1${CAYO_NO_PROXY:+,$CAYO_NO_PROXY}"
@@ -371,21 +372,23 @@ start_guest() {
   guest_containers | grep -vxF "$guest-proxy" | xargs docker start >/dev/null
 }
 
-# The guest's containers and network; its home volume stays.
+# The guest's containers. Its home volume stays, and so does its network: dev services may be on
+# it, and Docker removes no network that has containers.
 remove_containers() {
   guest_containers | xargs docker rm -f -v >/dev/null 2>&1 || true  # -v: also anonymous volumes
-  docker network rm "$guest" >/dev/null 2>&1 || true
 }
 
 # Removing a guest removes the only copy of whatever in its home was never fetched or pushed, so
 # it asks. Its allow-list goes with it: a later guest of the same name starts from the default.
 remove_guest() {
   [ -n "$(guest_containers)" ] || docker volume inspect "$home_volume" >/dev/null 2>&1 \
-    || die "no guest $guest"
+    || docker network inspect "$guest" >/dev/null 2>&1 || die "no guest $guest"
   printf 'cayo: remove %s with its home volume (its repos, and any work not fetched or pushed)? [y/N] ' "$guest"
   read -r answer || answer=
   case $answer in y|Y) ;; *) die "not removed" ;; esac
   remove_containers
+  docker network rm "$guest" >/dev/null 2>&1 || ! docker network inspect "$guest" >/dev/null 2>&1 \
+    || echo "cayo: kept the network $guest: other containers are on it (dev services?)"
   ! docker volume inspect "$home_volume" >/dev/null 2>&1 || docker volume rm "$home_volume" >/dev/null
   rm -f "$allow_list"
   rmdir "$exchange_dir" 2>/dev/null || [ ! -d "$exchange_dir" ] \
