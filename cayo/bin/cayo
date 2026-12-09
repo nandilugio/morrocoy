@@ -414,6 +414,7 @@ recreate_guest() {
 # on an internal network) and attached to the guest's network. colima forwards the published port
 # to the host's 127.0.0.1.
 forward_port() {
+  [ "$egress" != none ] || die "$guest has no network, so no ports to forward"
   matches '[0-9]+(:[0-9]+)?' "$1" || die "not a port, or <port>:<guest-port>: $1"
   host_port=${1%%:*}; guest_port=${1#*:}
   forwarder="$guest-port-$host_port"
@@ -424,7 +425,8 @@ forward_port() {
     -p "127.0.0.1:$host_port:$guest_port" \
     cayo-image-sidecar socat "TCP-LISTEN:$guest_port,fork,reuseaddr" "TCP:$guest:$guest_port" >/dev/null \
     || { docker rm -f "$forwarder" >/dev/null 2>&1; die "can't forward port $host_port"; }
-  docker network connect "$guest" "$forwarder"
+  docker network connect "$guest" "$forwarder" \
+    || { docker rm -f "$forwarder" >/dev/null 2>&1; die "can't forward port $host_port"; }
 }
 
 remove_port() {

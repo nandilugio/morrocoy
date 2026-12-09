@@ -214,6 +214,8 @@ if in_vm info >/dev/null 2>&1; then
   echo y | "$cayo" rm hostile-web selftest.a >/dev/null 2>&1
   check "hostile-web: rm leaves the allow-list of a trusted guest of that name" [ -e "$CAYO_DIR/egress/$a.txt" ]
   check "hostile-sample: new" "$cayo" new hostile-sample selftest.c
+  refuses "hostile-sample: has no ports to forward" "$cayo" port hostile-sample selftest.c "$port"
+  is "hostile-sample: and no forwarder is left" "$(names -a --filter label=cayo.role=port)" ""
   check "hostile-sample: verify passes" "$cayo" verify hostile-sample selftest.c
 else
   echo "skip  hostile profiles (VM $vm isn't running: cayo vm start hostile)"
