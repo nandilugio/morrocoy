@@ -476,7 +476,7 @@ result $? "no container runtime socket"
 if [ "$PROFILE" = hostile-sample ]; then
   [ "$(wc -l < /proc/net/route)" -le 1 ]; result $? "no routes"
   ! quietly curl -fsS -m 5 https://1.1.1.1; result $? "no connection to the internet"
-  exit 0
+  echo "end of checks"; exit 0
 fi
 
 if [ -n "$DOTFILES" ]; then
@@ -501,6 +501,7 @@ esac
 for o in $OTHERS; do
   ! quietly getent hosts "$o"; result $? "another guest's container doesn't resolve ($o)"
 done
+echo "end of checks"
 EOF
 }
 
@@ -551,7 +552,11 @@ verify_guest() (
     | awk -v own="$guest" '$2 != own { printf "%s ", $1 }')                 # not its own sidecars
   out=$(guest_checks | docker exec -i -e PROFILE="$profile" -e ALLOWED="$allowed" -e OTHERS="$others" \
     -e HOST_ADDRESS="$host_address" -e DOTFILES="$dotfiles" "$guest" sh -s)
-  echo "$out"
+  ran=$?
+  printf '%s\n' "$out" | grep -vxF "end of checks"
+  # No FAIL line is no proof: the script may have died, or been killed from inside the guest.
+  [ "$ran" -eq 0 ] && [ "$(printf '%s\n' "$out" | tail -n 1)" = "end of checks" ]
+  result $? "the checks inside the guest ran to the end"
   fails=$((fails + $(echo "$out" | grep -c '^FAIL' || true)))
   [ "$fails" -eq 0 ] || { echo "$fails check(s) failed" >&2; exit 1; }
 )
