@@ -219,6 +219,12 @@ echo y | "$cayo" rm public selftest.c >/dev/null 2>&1
 cp "$CAYO_DIR/guest-init" "$CAYO_DIR/guest-init.kept"; echo 'exit 1' > "$CAYO_DIR/guest-init"
 out=$("$cayo" new trusted selftest.c 2>&1); is "new: fails when guest-init does" $? 1
 is "new: but the guest was verified first" "$(echo "$out" | grep -c 'passes its')" 1
+# A command in it that reads its input must not eat the lines after it.
+# (The script is longer than one read of the shell's, 8 KB: a short one was never at risk.)
+{ echo 'cat > /dev/null'; awk 'BEGIN { for (i = 0; i < 400; i++) print "# padding padding padding padding" }'
+  echo 'touch "$HOME/after"'; } > "$CAYO_DIR/guest-init"
+"$cayo" reinit trusted selftest.c >/dev/null 2>&1
+check "reinit: a guest-init command that reads its input doesn't end the script" "$cayo" exec trusted selftest.c test -e /home/cayo/after
 mv "$CAYO_DIR/guest-init.kept" "$CAYO_DIR/guest-init"
 echo y | "$cayo" rm trusted selftest.c >/dev/null 2>&1
 

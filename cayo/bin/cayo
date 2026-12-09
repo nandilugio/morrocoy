@@ -350,9 +350,10 @@ new_guest() {
     "$(guest_image "$profile")" sleep infinity >/dev/null
 }
 
-# ~/.cayo/guest-init, piped into a new guest's shell (the host only sends it), with CAYO_PROFILE,
-# CAYO_NAME and every CAYO_INIT_* variable set in the environment or in ~/.cayo/config. Never for
-# hostile guests: they get nothing of the user's, those variables included.
+# ~/.cayo/guest-init, sent to a new guest and run by its shell (the host only sends it), with
+# CAYO_PROFILE, CAYO_NAME and every CAYO_INIT_* variable set in the environment or in
+# ~/.cayo/config. Never for hostile guests: they get nothing of the user's, those variables
+# included.
 guest_init() {
   hook="$user_dir/guest-init"
   [ -f "$hook" ] || return 0
@@ -362,7 +363,11 @@ guest_init() {
     export "${var?}"; set -- "$@" -e "$var"
   done
   echo "cayo: running ~/.cayo/guest-init in $guest"
-  docker exec -i "$@" "$guest" sh -s < "$hook" \
+  # The guest writes the script to a file first, then runs that with nothing on its input: run
+  # straight from the pipe, a command in it that reads its input (an installer asking a question)
+  # would eat the lines that follow, and the script would end there without an error.
+  docker exec -i "$@" "$guest" sh -c 'script=$(mktemp) && trap "rm -f \"$script\"" EXIT &&
+    trap "exit 130" INT TERM && cat > "$script" && sh "$script" </dev/null' < "$hook" \
     || die "guest-init failed in $guest, which exists: fix it, then cayo reinit $profile $name"
 }
 
