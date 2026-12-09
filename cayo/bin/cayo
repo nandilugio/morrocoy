@@ -48,11 +48,19 @@ CAYO_VM_TRUSTED_CPUS=4; CAYO_VM_TRUSTED_MEMORY=8   # each VM's size: CPUs, and m
 CAYO_VM_HOSTILE_CPUS=2; CAYO_VM_HOSTILE_MEMORY=2
 CAYO_NO_PROXY=${CAYO_NO_PROXY:-}            # hosts a new guest reaches directly (its dev services)
 [ ! -f "$user_dir/config" ] || . "$user_dir/config"
+case $CAYO_DOTFILES in
+  ''|/*) ;;                            # empty: no dotfiles
+  *) die "CAYO_DOTFILES must be an absolute path, or empty for none: $CAYO_DOTFILES" ;;
+esac
 
 # ---- VMs and images --------------------------------------------------------------------------
 
-# The dotfiles' real path, which is what the VM mounts and guests bind, or nothing.
-dotfiles_path() { (cd "$CAYO_DOTFILES" 2>/dev/null && pwd -P) || true; }
+# The dotfiles' real path, which is what the VM mounts and guests bind, or nothing: when the
+# setting is empty (cd "" succeeds, and would give the current directory) or the path isn't there.
+dotfiles_path() {
+  [ -n "$CAYO_DOTFILES" ] || return 0
+  (cd "$CAYO_DOTFILES" 2>/dev/null && pwd -P) || true
+}
 
 # The image a guest of a profile runs: the most specific of the user's layers that exists
 # (~/.cayo/image/<profile>/Dockerfile, then ~/.cayo/image/Dockerfile), else the base.

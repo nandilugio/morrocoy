@@ -169,7 +169,14 @@ check "rm: an exchange directory that isn't empty stays" [ -e "$HOME/cayo-exchan
 rm -r "$HOME/cayo-exchange/$vm/$b"
 
 # ---- a public guest: the same shape, under its own profile -------------------------------------
+echo 'CAYO_DOTFILES=' > "$CAYO_DIR/config"
 check "public: new" "$cayo" new public selftest.c
+is "an empty CAYO_DOTFILES gives a guest no dotfiles, not the current directory" \
+  "$(in_vm inspect -f '{{range .Mounts}}{{.Destination}} {{end}}' cayo-guest-selftest.c | tr ' ' '\n' | sort | tr '\n' ' ')" \
+  " /home/cayo /home/cayo/exchange "
+echo 'CAYO_DOTFILES=relative/path' > "$CAYO_DIR/config"
+refuses "a relative CAYO_DOTFILES is refused" "$cayo" ls
+rm "$CAYO_DIR/config"
 check "public: verify passes" "$cayo" verify public selftest.c https://example.org
 echo y | "$cayo" rm public selftest.c >/dev/null 2>&1
 
