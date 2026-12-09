@@ -270,7 +270,7 @@ Deploying runs guest-written code with your privileges; the guarantee is that wh
 |---|---|
 | all | not privileged; all capabilities dropped; `no-new-privileges`; own PID namespace; no runtime socket mounted or present; exactly the expected mounts; its sidecars don't forward packets |
 | `trusted`, `public` | dotfiles (when mounted) present, read-only, not writable; the proxy refuses a host off the allow-list with its own 403; `allowed-url`, if given, gets through the proxy (whatever the site answers) |
-| `trusted`, `public`, `hostile-web` | only on its internal network; external names don't resolve; the proxy refuses the host and a private address; no route to the host or the internet around the proxy; other guests' containers don't resolve |
+| `trusted`, `public`, `hostile-web` | only on its internal network; no default route; external names don't resolve; the proxy refuses the host and a private address; no route to the host or the internet around the proxy; other guests' containers don't resolve |
 | `hostile-web` | the public internet works through the proxy |
 | `hostile-sample` | no network, no routes, no connection to the internet |
 

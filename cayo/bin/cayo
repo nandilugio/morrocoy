@@ -494,6 +494,8 @@ case $PROFILE in
     passed https://example.org; result $? "the public internet works" ;;
 esac
 ! quietly getent hosts example.com; result $? "external names don't resolve in the guest"
+# Destination 00000000 is the default route: an internal network gives none.
+! grep -Eq '^[^[:space:]]+[[:space:]]+00000000[[:space:]]' /proc/net/route; result $? "no default route"
 [ "$(http_code "http://$HOST_ADDRESS")" = 403 ]; result $? "the proxy refuses the host ($HOST_ADDRESS)"
 [ "$(http_code http://10.0.0.1)" = 403 ]; result $? "the proxy refuses a private address"
 ! quietly curl -fsS -m 5 --noproxy '*' "http://$HOST_ADDRESS"; result $? "no route to the host around the proxy"
