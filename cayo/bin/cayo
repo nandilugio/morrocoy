@@ -6,6 +6,7 @@
 #                                               home volume and allow-list
 #   cayo recreate <profile> <name>              recreate it from the current images, keeping its
 #                                               home volume and forwarded ports
+#   cayo reinit <profile> <name>                run ~/.cayo/guest-init in it again
 #   cayo stop   <profile> <name>                stop it, with its sidecars; start brings it back
 #   cayo start  <profile> <name>
 #   cayo exec   <profile> <name> [cmd...]       run a command in it (default: a login shell)
@@ -24,7 +25,7 @@
 # keeps the one it was created with, and every command names it again: a wrong one is refused.
 set -eu
 
-usage() { sed -n '3,21p' "$0" | sed 's/^# \{0,1\}//' >&2; exit 64; }
+usage() { sed -n '3,22p' "$0" | sed 's/^# \{0,1\}//' >&2; exit 64; }
 die() { echo "cayo: $*" >&2; exit 1; }
 vms="cayo-vm-trusted cayo-vm-hostile"   # as colima and Docker know them; commands say trusted, hostile
 
@@ -288,7 +289,17 @@ guest_init() {
     export "${var?}"; set -- "$@" -e "$var"
   done
   echo "cayo: running ~/.cayo/guest-init in $guest"
-  docker exec -i "$@" "$guest" sh -s < "$hook" || die "$guest is created, but ~/.cayo/guest-init failed"
+  docker exec -i "$@" "$guest" sh -s < "$hook" \
+    || die "guest-init failed in $guest, which exists: fix it, then cayo reinit $profile $name"
+}
+
+# guest-init again, in a guest that exists: after it failed, or changed. It gets what `cayo new`
+# would give it now: variables that were in the environment of `cayo new` must be given again.
+reinit_guest() {
+  docker container inspect "$guest" >/dev/null 2>&1 || die "no guest $guest"
+  case $profile in hostile-*) die "hostile guests get no guest-init" ;; esac
+  [ -f "$user_dir/guest-init" ] || die "no $user_dir/guest-init"
+  guest_init
 }
 
 # A forwarder for one port, on the bridge (Docker publishes no ports of a container that is only
@@ -522,13 +533,14 @@ case $command in
   vm)     vm_command "$@" ;;
   ls)     list_guests ;;
   build)  build_command ;;
-  new|rm|recreate|stop|start|exec|port|reload|denied|allow|verify)
+  new|rm|recreate|reinit|stop|start|exec|port|reload|denied|allow|verify)
     [ $# -ge 2 ] || usage
     guest_context "$1" "$2"; shift 2
     case $command in
       new)      require_free; require_images; new_guest; guest_init; verify_new ;;
       rm)       remove_guest ;;
       recreate) recreate_guest ;;
+      reinit)   reinit_guest ;;
       stop)     stop_guest ;;
       start)    start_guest ;;
       exec)     enter_guest "$@" ;;

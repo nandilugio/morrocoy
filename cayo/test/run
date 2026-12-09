@@ -103,6 +103,8 @@ in_vm inspect -f '{{range .Config.Env}}{{println .}}{{end}}' "$a" | grep -qx 'no
 check "recreate: keeps the hosts reached directly" [ $? -eq 0 ]
 serve
 is "recreate: keeps the forwarded port" "$(curl -s -m 5 "http://127.0.0.1:$port/")" from-guest
+check "reinit: runs guest-init again" env CAYO_INIT_WORD=again "$cayo" reinit trusted selftest.a
+is "reinit: with the variables given now" "$(echo 'cat ~/init-ran' | "$cayo" exec trusted selftest.a sh)" "trusted selftest.a again"
 
 # ---- a missing image -------------------------------------------------------------------------
 if in_vm image inspect cayo-image-public >/dev/null 2>&1; then
@@ -135,6 +137,7 @@ vm="cayo-vm-hostile"
 if in_vm info >/dev/null 2>&1; then
   check "hostile-web: new" env CAYO_INIT_WORD=secret "$cayo" new hostile-web selftest.a
   refuses "hostile-web: guest-init never runs" in_vm exec cayo-guest-selftest.a test -e /home/cayo/init-ran
+  refuses "hostile-web: reinit is refused" "$cayo" reinit hostile-web selftest.a
   check "hostile-web: verify passes" "$cayo" verify hostile-web selftest.a
   check "hostile-sample: new" "$cayo" new hostile-sample selftest.c
   check "hostile-sample: verify passes" "$cayo" verify hostile-sample selftest.c
