@@ -296,7 +296,6 @@ guest_init() {
 # guest-init again, in a guest that exists: after it failed, or changed. It gets what `cayo new`
 # would give it now: variables that were in the environment of `cayo new` must be given again.
 reinit_guest() {
-  docker container inspect "$guest" >/dev/null 2>&1 || die "no guest $guest"
   case $profile in hostile-*) die "hostile guests get no guest-init" ;; esac
   [ -f "$user_dir/guest-init" ] || die "no $user_dir/guest-init"
   guest_init
@@ -326,13 +325,11 @@ guest_containers() {
 }
 
 stop_guest() {
-  docker inspect "$guest" >/dev/null 2>&1 || die "no guest $guest"
   guest_containers | xargs docker stop >/dev/null
 }
 
 # The proxy first, listening before the guest is back; then the guest and its forwarders.
 start_guest() {
-  docker inspect "$guest" >/dev/null 2>&1 || die "no guest $guest"
   if [ "$egress" != none ]; then docker start "$guest-proxy" >/dev/null; wait_proxy; fi
   guest_containers | grep -vxF "$guest-proxy" | xargs docker start >/dev/null
 }
@@ -367,6 +364,16 @@ remove_guest() {
     || echo "cayo: kept $exchange_dir, which isn't empty"
 }
 
+# Every command on a guest but `new` and `rm`, which make their own checks: the guest exists, and
+# for a command that works inside it or through its proxy, runs. Checked here, once, so that no
+# command leaves something behind for a guest that isn't there (a forwarder, an allow-list).
+require_guest() {
+  docker container inspect "$guest" >/dev/null 2>&1 || die "no guest $guest"
+  case $command in recreate|stop|start) return ;; esac
+  [ "$(docker container inspect -f '{{.State.Running}}' "$guest")" = true ] \
+    || die "$guest is stopped; start it with: cayo start $profile $name"
+}
+
 # A new guest's name must be free: of a container, and of what a failed `cayo new` left behind.
 require_free() {
   ! docker inspect "$guest" >/dev/null 2>&1 || die "$guest exists"
@@ -375,7 +382,6 @@ require_free() {
 }
 
 recreate_guest() {
-  docker inspect "$guest" >/dev/null 2>&1 || die "no guest $guest"
   require_images
   ports=$(forwarded_ports)
   # The hosts it reaches directly were given to `cayo new`; they are kept unless given again.
@@ -407,7 +413,6 @@ enter_guest() {
 # manual. A subshell without -e: a failing check is reported and counted, not fatal.
 verify_guest() (
   set +e
-  docker inspect "$guest" >/dev/null 2>&1 || die "no guest $guest"
   allowed=${1:-}
   dotfiles=; [ -z "$(guest_dotfiles)" ] || dotfiles=$CAYO_DOTFILES_MOUNT   # where the guest sees them
   fails=0
@@ -536,6 +541,7 @@ case $command in
   new|rm|recreate|reinit|stop|start|exec|port|reload|denied|allow|verify)
     [ $# -ge 2 ] || usage
     guest_context "$1" "$2"; shift 2
+    case $command in new|rm) ;; *) require_guest ;; esac
     case $command in
       new)      require_free; require_images; new_guest; guest_init; verify_new ;;
       rm)       remove_guest ;;

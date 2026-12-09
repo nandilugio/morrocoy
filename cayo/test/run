@@ -77,6 +77,11 @@ serve
 is "port: the host reaches the guest's server" "$(curl -s -m 5 "http://127.0.0.1:$port/")" from-guest
 refuses "port: refuses a port already forwarded" "$cayo" port trusted selftest.a "$port:8000"
 is "exec: passes the terminal's COLORTERM" "$(echo 'echo $COLORTERM' | COLORTERM=truecolor "$cayo" exec trusted selftest.a sh)" truecolor
+refuses "allow: refuses a guest that doesn't exist" "$cayo" allow trusted selftest.c example.com
+refuses "allow: and leaves no allow-list for it" [ -e "$CAYO_DIR/egress/cayo-guest-selftest.c.txt" ]
+refuses "port: refuses a guest that doesn't exist" "$cayo" port trusted selftest.c "$port"
+is "port: and leaves no forwarder for it" "$(names -a --filter label=cayo.guest=cayo-guest-selftest.c)" ""
+refuses "denied: fails for a guest that doesn't exist" "$cayo" denied trusted selftest.c
 refuses "exec: refuses the guest under another profile" "$cayo" exec public selftest.a true
 is "exec: works without a terminal" "$(echo 'echo piped' | "$cayo" exec trusted selftest.a sh)" piped
 echo 'git init -q ~/src/r && git -C ~/src/r -c user.name=t -c user.email=t@example.org commit -q --allow-empty -m one' \
@@ -88,6 +93,9 @@ check "exec: git on the host fetches from the guest (ext::)" git -C "$CAYO_DIR/c
 # ---- stop, start -----------------------------------------------------------------------------
 check "stop" "$cayo" stop trusted selftest.a
 is "ls: shows it stopped" "$("$cayo" ls | awk '$2 == "selftest.a" { print $3 }')" "exited"
+is "exec: says a stopped guest is stopped" "$("$cayo" exec trusted selftest.a true 2>&1)" \
+  "cayo: $a is stopped; start it with: cayo start trusted selftest.a"
+refuses "denied: fails for a stopped guest" "$cayo" denied trusted selftest.a
 is "stop: its containers are stopped" "$(names --filter "label=cayo.guest=$a")" ""
 is "stop: the look-alike guest still runs" "$(names --filter "label=cayo.guest=$b")" "$b $b-proxy "
 check "start" "$cayo" start trusted selftest.a
