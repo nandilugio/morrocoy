@@ -518,14 +518,15 @@ verify_new() {
 }
 
 # The VMs with their state, and under each running one its guests: profile, name and state, the
-# first two as the commands take them.
+# first two as the commands take them. A guest that `cayo stop` stopped is "stopped", not Docker's
+# "exited".
 list_guests() {
   for vm in $vms; do
     if docker --context "colima-$vm" info >/dev/null 2>&1; then echo "$vm  running"
     else echo "$vm  not running"; continue; fi
     docker --context "colima-$vm" ps -a --filter label=cayo.role=guest \
       --format '{{.Label "cayo.profile"}} {{.Names}} {{.State}}' | sort \
-      | sed -n 's/^\([^ ]*\) cayo-guest-\([^ ]*\) \(.*\)$/\1 \2 \3/p' \
+      | sed -n 's/ exited$/ stopped/; s/^\([^ ]*\) cayo-guest-\([^ ]*\) \(.*\)$/\1 \2 \3/p' \
       | awk '{ printf "  %-15s %-20s %s\n", $1, $2, $3 }'
   done
 }

@@ -95,7 +95,7 @@ check "exec: git on the host fetches from the guest (ext::)" git -C "$CAYO_DIR/c
 
 # ---- stop, start -----------------------------------------------------------------------------
 check "stop" "$cayo" stop trusted selftest.a
-is "ls: shows it stopped" "$("$cayo" ls | awk '$2 == "selftest.a" { print $3 }')" "exited"
+is "ls: shows it stopped" "$("$cayo" ls | awk '$2 == "selftest.a" { print $3 }')" "stopped"
 is "exec: says a stopped guest is stopped" "$("$cayo" exec trusted selftest.a true 2>&1)" \
   "cayo: $a is stopped; start it with: cayo start trusted selftest.a"
 refuses "denied: fails for a stopped guest" "$cayo" denied trusted selftest.a
