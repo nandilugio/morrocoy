@@ -49,7 +49,7 @@ CAYO_VM_HOSTILE_CPUS=2; CAYO_VM_HOSTILE_MEMORY=2
 CAYO_NO_PROXY=${CAYO_NO_PROXY:-}            # hosts a new guest reaches directly (its dev services)
 [ ! -f "$user_dir/config" ] || . "$user_dir/config"
 
-# ---- VMs and images ------------------------------------------------------------------------
+# ---- VMs and images --------------------------------------------------------------------------
 
 # The dotfiles' real path, which is what the VM mounts and guests bind, or nothing.
 dotfiles_path() { (cd "$CAYO_DOTFILES" 2>/dev/null && pwd -P) || true; }
@@ -125,7 +125,7 @@ build_command() {
   [ -n "$built" ] || die "no VM is running; start one with: cayo vm start trusted"
 }
 
-# ---- Guests ----------------------------------------------------------------------------------
+# ---- The guest a command works on ------------------------------------------------------------
 
 # The guest a command works on, from its profile and name; the VM it runs in (hostile guests never
 # share one with the others), selected for every docker command that follows. It sets what the
@@ -157,6 +157,23 @@ guest_context() {
   allow_list="$user_dir/egress/$guest.txt"
 }
 
+# Every command on a guest but `new` and `rm`, which make their own checks: the guest exists, and
+# for a command that works inside it or through its proxy, runs. Checked here, once, so that no
+# command leaves something behind for a guest that isn't there (a forwarder, an allow-list).
+require_guest() {
+  docker container inspect "$guest" >/dev/null 2>&1 || die "no guest $guest"
+  case $command in recreate|stop|start|unport) return ;; esac
+  [ "$(docker container inspect -f '{{.State.Running}}' "$guest")" = true ] \
+    || die "$guest is stopped; start it with: cayo start $profile $name"
+}
+
+# A new guest's name must be free: of a container, and of what a failed `cayo new` left behind.
+require_free() {
+  ! docker container inspect "$guest" >/dev/null 2>&1 || die "$guest exists"
+  ! docker network inspect "$guest" >/dev/null 2>&1 \
+    || die "a network $guest is left from an earlier attempt; clear it with: cayo rm $profile $name"
+}
+
 # The images a guest needs, checked before anything is created or removed for it.
 require_images() {
   for image in "$(guest_image "$profile")" cayo-image-sidecar; do
@@ -168,6 +185,14 @@ require_images() {
 guest_dotfiles() {
   case $profile in trusted|public) dotfiles_path ;; esac
 }
+
+# The guest's containers: itself, its proxy, its forwarders. By label, not by name: a name is a
+# pattern to grep ('.' matches any character), and one guest's would match another's.
+guest_containers() {
+  docker ps -a --filter "label=cayo.guest=$guest" --format '{{.Names}}'
+}
+
+# ---- Egress: the proxy and its allow-list ----------------------------------------------------
 
 # What every sidecar gets. The label is how a guest's containers are found (guest_containers).
 # They sit on the bridge, which has a route out, and on the guest's network: ip_forward off, so
@@ -261,6 +286,8 @@ disallow_hosts() {
   reload_proxy
 }
 
+# ---- Lifecycle -------------------------------------------------------------------------------
+
 # The container's options are built as an argument list ("$@"), so a path with a space in it
 # stays one argument.
 new_guest() {
@@ -323,6 +350,52 @@ reinit_guest() {
   guest_init
 }
 
+stop_guest() {
+  guest_containers | xargs docker stop >/dev/null
+}
+
+# The proxy first, listening before the guest is back; then the guest and its forwarders.
+start_guest() {
+  if [ "$egress" != none ]; then docker start "$guest-proxy" >/dev/null; wait_proxy; fi
+  guest_containers | grep -vxF "$guest-proxy" | xargs docker start >/dev/null
+}
+
+# The guest's containers and network; its home volume stays.
+remove_containers() {
+  guest_containers | xargs docker rm -f -v >/dev/null 2>&1 || true  # -v: also anonymous volumes
+  docker network rm "$guest" >/dev/null 2>&1 || true
+}
+
+# Removing a guest removes the only copy of whatever in its home was never fetched or pushed, so
+# it asks. Its allow-list goes with it: a later guest of the same name starts from the default.
+remove_guest() {
+  [ -n "$(guest_containers)" ] || docker volume inspect "$home_volume" >/dev/null 2>&1 \
+    || die "no guest $guest"
+  printf 'cayo: remove %s with its home volume (its repos, and any work not fetched or pushed)? [y/N] ' "$guest"
+  read -r answer || answer=
+  case $answer in y|Y) ;; *) die "not removed" ;; esac
+  remove_containers
+  ! docker volume inspect "$home_volume" >/dev/null 2>&1 || docker volume rm "$home_volume" >/dev/null
+  rm -f "$allow_list"
+  rmdir "$exchange_dir" 2>/dev/null || [ ! -d "$exchange_dir" ] \
+    || echo "cayo: kept $exchange_dir, which isn't empty"
+}
+
+recreate_guest() {
+  require_images
+  ports=$(forwarded_ports)
+  # The hosts it reaches directly were given to `cayo new`; they are kept unless given again.
+  kept=$(docker container inspect -f '{{range .Config.Env}}{{println .}}{{end}}' "$guest" \
+    | sed -n 's/^no_proxy=localhost,127\.0\.0\.1,\{0,1\}//p')
+  CAYO_NO_PROXY=${CAYO_NO_PROXY:-$kept}
+  remove_containers
+  new_guest
+  for port in $ports; do forward_port "$port"; done
+  verify_new
+}
+
+# ---- Ports -----------------------------------------------------------------------------------
+
 # A forwarder for one port, on the bridge (Docker publishes no ports of a container that is only
 # on an internal network) and attached to the guest's network. colima forwards the published port
 # to the host's 127.0.0.1.
@@ -346,28 +419,6 @@ remove_port() {
   docker rm -f "$guest-port-$1" >/dev/null
 }
 
-# The guest's containers: itself, its proxy, its forwarders. By label, not by name: a name is a
-# pattern to grep ('.' matches any character), and one guest's would match another's.
-guest_containers() {
-  docker ps -a --filter "label=cayo.guest=$guest" --format '{{.Names}}'
-}
-
-stop_guest() {
-  guest_containers | xargs docker stop >/dev/null
-}
-
-# The proxy first, listening before the guest is back; then the guest and its forwarders.
-start_guest() {
-  if [ "$egress" != none ]; then docker start "$guest-proxy" >/dev/null; wait_proxy; fi
-  guest_containers | grep -vxF "$guest-proxy" | xargs docker start >/dev/null
-}
-
-# The guest's containers and network; its home volume stays.
-remove_containers() {
-  guest_containers | xargs docker rm -f -v >/dev/null 2>&1 || true  # -v: also anonymous volumes
-  docker network rm "$guest" >/dev/null 2>&1 || true
-}
-
 # The forwarded ports, as <host-port>:<guest-port>, read from the forwarders themselves.
 forwarded_ports() {
   docker ps -a --filter "label=cayo.guest=$guest" --filter label=cayo.role=port \
@@ -377,50 +428,7 @@ forwarded_ports() {
   done
 }
 
-# Removing a guest removes the only copy of whatever in its home was never fetched or pushed, so
-# it asks. Its allow-list goes with it: a later guest of the same name starts from the default.
-remove_guest() {
-  [ -n "$(guest_containers)" ] || docker volume inspect "$home_volume" >/dev/null 2>&1 \
-    || die "no guest $guest"
-  printf 'cayo: remove %s with its home volume (its repos, and any work not fetched or pushed)? [y/N] ' "$guest"
-  read -r answer || answer=
-  case $answer in y|Y) ;; *) die "not removed" ;; esac
-  remove_containers
-  ! docker volume inspect "$home_volume" >/dev/null 2>&1 || docker volume rm "$home_volume" >/dev/null
-  rm -f "$allow_list"
-  rmdir "$exchange_dir" 2>/dev/null || [ ! -d "$exchange_dir" ] \
-    || echo "cayo: kept $exchange_dir, which isn't empty"
-}
-
-# Every command on a guest but `new` and `rm`, which make their own checks: the guest exists, and
-# for a command that works inside it or through its proxy, runs. Checked here, once, so that no
-# command leaves something behind for a guest that isn't there (a forwarder, an allow-list).
-require_guest() {
-  docker container inspect "$guest" >/dev/null 2>&1 || die "no guest $guest"
-  case $command in recreate|stop|start|unport) return ;; esac
-  [ "$(docker container inspect -f '{{.State.Running}}' "$guest")" = true ] \
-    || die "$guest is stopped; start it with: cayo start $profile $name"
-}
-
-# A new guest's name must be free: of a container, and of what a failed `cayo new` left behind.
-require_free() {
-  ! docker container inspect "$guest" >/dev/null 2>&1 || die "$guest exists"
-  ! docker network inspect "$guest" >/dev/null 2>&1 \
-    || die "a network $guest is left from an earlier attempt; clear it with: cayo rm $profile $name"
-}
-
-recreate_guest() {
-  require_images
-  ports=$(forwarded_ports)
-  # The hosts it reaches directly were given to `cayo new`; they are kept unless given again.
-  kept=$(docker container inspect -f '{{range .Config.Env}}{{println .}}{{end}}' "$guest" \
-    | sed -n 's/^no_proxy=localhost,127\.0\.0\.1,\{0,1\}//p')
-  CAYO_NO_PROXY=${CAYO_NO_PROXY:-$kept}
-  remove_containers
-  new_guest
-  for port in $ports; do forward_port "$port"; done
-  verify_new
-}
+# ---- Exec ------------------------------------------------------------------------------------
 
 # Without a command: a login shell, the one the image records for the user (bash in the base; your
 # layer may change it). COLORTERM comes along when the calling terminal sets it: it is how programs
@@ -431,7 +439,7 @@ enter_guest() {
   exec docker exec "$tty" -e COLORTERM -w /home/cayo/src "$guest" "$@"
 }
 
-# ---- Verification -----------------------------------------------------------------------------
+# ---- Verification ----------------------------------------------------------------------------
 
 # What verify checks from inside the guest: a script for its shell, which prints a line per check.
 # It gets PROFILE, ALLOWED, OTHERS, HOST_ADDRESS and DOTFILES in its environment.
@@ -567,6 +575,8 @@ verify_all() {
   done
   [ -z "$failed" ] || die "failing their checks:$failed"
 }
+
+# ---- Listing ---------------------------------------------------------------------------------
 
 # The VMs with their state, and under each running one its guests: profile, name, state and
 # forwarded ports, the first two as the commands take them and the ports as `cayo port` does. A
