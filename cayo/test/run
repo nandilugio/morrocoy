@@ -85,14 +85,32 @@ is "verify: with no arguments, checks every running guest" "$("$cayo" verify 2>&
 is "egress: a host off the list is refused" "$(connect trusted https://example.com selftest.a)" 403
 "$cayo" denied trusted selftest.a | grep -q 'example\.com'; check "denied: lists it" [ $? -eq 0 ]
 printf 'example.net' >> "$CAYO_DIR/egress/$a.txt"   # a list edited by hand, without its last newline
+mv "$CAYO_DIR/egress/$a.txt" "$CAYO_DIR/list.real"; ln -s "$CAYO_DIR/list.real" "$CAYO_DIR/egress/$a.txt"
 check "allow: adds a host" "$cayo" allow trusted selftest.a example.com
+check "allow: a list that is a link stays one" [ -L "$CAYO_DIR/egress/$a.txt" ]
 is "allow: on a line of its own" "$(grep -cx -e example.net -e example.com "$CAYO_DIR/egress/$a.txt")" 2
 is "allow: the proxy lets it through, reloaded" "$(connect trusted https://example.com selftest.a)" 200
 refuses "allow: refuses a host with a newline in it" "$cayo" allow trusted selftest.a "$(printf 'example.net\n.net')"
 refuses "allow: and nothing of it reached the list" grep -qx '\.net' "$CAYO_DIR/egress/$a.txt"
+refuses "allow: refuses an entry Squid can't load (one that covers a host on the list)" "$cayo" allow trusted selftest.a .example.org
+refuses "allow: and the list is as it was" grep -qx '\.example\.org' "$CAYO_DIR/egress/$a.txt"
+in_vm stop "$a-proxy" >/dev/null
+refuses "denied: fails when the proxy isn't running" "$cayo" denied trusted selftest.a
+refuses "allow: refuses when the proxy isn't running" "$cayo" allow trusted selftest.a late.example
+refuses "allow: and the list is as it was then too" grep -qx 'late\.example' "$CAYO_DIR/egress/$a.txt"
+is "allow: and no unfinished list is left" "$(find "$CAYO_DIR/egress" -name '.new.*' | wc -l | tr -d ' ')" 0
+"$cayo" start trusted selftest.a
+chmod a-w "$CAYO_DIR/list.real"
+refuses "allow: refuses a list it can't write, before the proxy is touched" "$cayo" allow trusted selftest.a late.example
+chmod u+w "$CAYO_DIR/list.real"
+is "allow: and the proxy still refuses that host" "$(connect trusted https://late.example selftest.a)" 403
+mv "$CAYO_DIR/egress/$a.txt" "$CAYO_DIR/egress/$a.txt.gone"
+refuses "reload: fails when the list can't be copied in" "$cayo" reload trusted selftest.a
+mv "$CAYO_DIR/egress/$a.txt.gone" "$CAYO_DIR/egress/$a.txt"
+is "allow: and the proxy still works" "$(connect trusted https://example.org selftest.a)" 200
 refuses "allow: refuses what isn't a hostname" "$cayo" allow trusted selftest.a 'a b'
 is "allow: the other guest's list is its own" "$(connect trusted https://example.com selftest_a)" 403
-check "disallow: takes a host off" "$cayo" disallow trusted selftest.a example.com
+check "disallow: takes a host off, whatever its case" "$cayo" disallow trusted selftest.a Example.COM
 is "disallow: the proxy refuses it again" "$(connect trusted https://example.com selftest.a)" 403
 is "disallow: the rest of the list stays" "$(connect trusted https://example.org selftest.a)" 200
 refuses "disallow: refuses a host that isn't on the list" "$cayo" disallow trusted selftest.a example.com
@@ -146,6 +164,10 @@ in_vm kill "$a-proxy" >/dev/null; in_vm start "$a-proxy" >/dev/null; sleep 3
 is "a killed proxy starts again (stale PID file)" "$(connect trusted https://example.org selftest.a)" 200
 
 # ---- recreate --------------------------------------------------------------------------------
+echo .example.org >> "$CAYO_DIR/egress/$a.txt"   # a hand edit Squid can't load: it covers example.org
+refuses "recreate: refuses a list Squid can't load" "$cayo" recreate trusted selftest.a
+check "recreate: before removing anything" "$cayo" exec trusted selftest.a true
+grep -vx '\.example\.org' "$CAYO_DIR/egress/$a.txt" > "$CAYO_DIR/list" && mv "$CAYO_DIR/list" "$CAYO_DIR/egress/$a.txt"
 in_vm run -d --name selftest-svc --network "$a" cayo-image-base sleep 300 >/dev/null   # a dev service
 check "recreate, with another container on its network" "$cayo" recreate trusted selftest.a
 in_vm rm -f selftest-svc >/dev/null
@@ -245,6 +267,9 @@ refuses "rm: clears the network with the rest" in_vm network inspect cayo-guest-
 in_vm network create cayo-guest-selftest.c >/dev/null
 echo y | "$cayo" rm trusted selftest.c >/dev/null 2>&1
 refuses "rm: clears a network that is all that is left" in_vm network inspect cayo-guest-selftest.c
+in_vm create --name cayo-guest-selftest.c-check cayo-image-sidecar true >/dev/null   # an interrupted check
+echo y | "$cayo" rm trusted selftest.c >/dev/null 2>&1
+refuses "rm: clears a check container that is all that is left" in_vm container inspect cayo-guest-selftest.c-check
 in_vm volume create --label cayo.profile=trusted cayo-guest-selftest.c-home >/dev/null
 refuses "new: refuses a home volume left by another profile's guest" "$cayo" new public selftest.c
 in_vm volume rm cayo-guest-selftest.c-home >/dev/null

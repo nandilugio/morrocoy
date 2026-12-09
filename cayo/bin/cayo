@@ -247,13 +247,19 @@ sidecar_options() {
 
 # The egress proxy: on the guest's internal network and on the bridge, the guest's only way out.
 # Its configuration and allow-list are copied in from the host (docker cp, which reads them on the
-# host, links resolved), so no VM mounts them, and edits take `cayo reload`.
+# host, links resolved), so no VM mounts them, and edits take `cayo reload`. This is for a proxy
+# being made; a running one gets them through reload_proxy.
 copy_proxy_config() {
   docker cp -L "$root/egress/squid-$egress.conf" "$guest-proxy:/etc/squid/squid.conf"
   [ "$egress" != allowlist ] || docker cp -L "$allow_list" "$guest-proxy:/etc/squid/allow.txt"
 }
 
-start_proxy() {
+# What a proxy about to be made will load: the guest's allow-list, made here when there is none,
+# and a check that Squid accepts it with the configuration. Asked of a throwaway container, before
+# anything of the guest is made or removed: a proxy that can't load its list just doesn't start,
+# and by then `cayo recreate` has removed the guest.
+check_proxy_config() {
+  [ "$egress" != none ] || return 0
   if [ "$egress" = allowlist ] && [ ! -f "$allow_list" ]; then
     # A new list starts as a copy of ~/.cayo/egress/default.txt, the user's hosts for every new
     # guest, or else of the commented template, empty: the proxy refuses everything until
@@ -267,6 +273,25 @@ start_proxy() {
       echo "cayo: created $allow_list, empty: add hosts with cayo allow $profile $name <host>..."
     fi
   fi
+  docker rm -f "$guest-check" >/dev/null 2>&1 || true
+  # Without the guest's label: it is no part of the guest. remove_containers knows it by name.
+  docker create --name "$guest-check" --network none cayo-image-sidecar squid -k parse >/dev/null
+  if ! { docker cp -L "$root/egress/squid-$egress.conf" "$guest-check:/etc/squid/squid.conf" \
+      && { [ "$egress" != allowlist ] || docker cp -L "$allow_list" "$guest-check:/etc/squid/allow.txt"; }; }; then
+    docker rm -f "$guest-check" >/dev/null 2>&1 || true
+    die "can't copy in the configuration $guest's proxy would get"
+  fi
+  if out=$(docker start -a "$guest-check" 2>&1); then
+    docker rm -f "$guest-check" >/dev/null
+  else
+    docker rm -f "$guest-check" >/dev/null 2>&1 || true
+    printf '%s\n' "$out" | grep -E 'ERROR|FATAL' >&2 || printf '%s\n' "$out" >&2
+    [ "$egress" != allowlist ] || echo "cayo: its allow-list is $allow_list" >&2
+    die "Squid refuses the configuration $guest's proxy would get"
+  fi
+}
+
+start_proxy() {
   sidecar_options
   # shellcheck disable=SC2086 # $sidecar is a list of options
   # The PID file of a Squid that was killed (a VM stopped under it) would keep the next one from
@@ -288,10 +313,48 @@ wait_proxy() {
   done
 }
 
+# reload_proxy [list]: give the running proxy the checkout's configuration and an allow-list (the
+# guest's own, or the one given). Both are first copied to a scratch place in the proxy and parsed
+# there; only what Squid accepts replaces what it runs on, so nothing has to be put back. An
+# entry that another one covers is fatal to Squid, and a proxy holding a list it can't load would
+# not start again. It says why it failed and returns 1; its callers say what that leaves.
 reload_proxy() {
+  list=${1:-$allow_list}
   [ "$egress" != none ] || die "$guest has no network, so no proxy"
-  copy_proxy_config
-  out=$(docker exec "$guest-proxy" squid -k reconfigure 2>&1) || { echo "$out" >&2; die "reload failed"; }
+  [ "$(docker container inspect -f '{{.State.Running}}' "$guest-proxy" 2>/dev/null)" = true ] \
+    || { echo "cayo: $guest-proxy isn't running; start it with: cayo start $profile $name" >&2; return 1; }
+  if ! { docker exec "$guest-proxy" sh -c 'rm -rf /tmp/new && mkdir /tmp/new' \
+      && docker cp -L "$root/egress/squid-$egress.conf" "$guest-proxy:/tmp/new/squid.conf" \
+      && { [ "$egress" != allowlist ] || docker cp -L "$list" "$guest-proxy:/tmp/new/allow.txt"; }; }; then
+    echo "cayo: couldn't copy the configuration into $guest-proxy" >&2; return 1
+  fi
+  out=$(docker exec "$guest-proxy" sh -c 'cd /tmp/new &&
+    sed "s#/etc/squid/allow.txt#/tmp/new/allow.txt#" squid.conf > parse.conf &&
+    squid -k parse -f /tmp/new/parse.conf' 2>&1) \
+    || { printf '%s\n' "$out" | grep -E 'ERROR|FATAL' >&2; echo "cayo: Squid refuses it" >&2; return 1; }
+  out=$(docker exec "$guest-proxy" sh -c 'cd /tmp/new && cp squid.conf /etc/squid/squid.conf &&
+    { [ ! -e allow.txt ] || cp allow.txt /etc/squid/allow.txt; } && squid -k reconfigure' 2>&1) \
+    || { echo "$out" >&2; echo "cayo: $guest-proxy didn't take the new configuration" >&2; return 1; }
+}
+
+# For allow and disallow. They write the list to be in a scratch file of cayo's own, $new_list,
+# and once the proxy has taken it, its content is written into the guest's list. Into, not over:
+# the list may be a link of either kind into a repository of the user's, and stays what it was.
+# That last step is not atomic, which is accepted: a list that can't be written is refused before
+# the proxy is touched, and if the write fails all the same, the scratch file is kept and named,
+# since it is then the only whole copy of what the proxy runs on. Otherwise it never outlives the
+# command, however that ends.
+new_list() {
+  [ -f "$allow_list" ] || die "$guest has no allow-list: $allow_list is missing"
+  [ -w "$allow_list" ] || die "can't write to $allow_list"
+  new_list=$(mktemp "$user_dir/egress/.new.XXXXXX")
+  trap 'rm -f "$new_list"' EXIT; trap 'exit 130' INT TERM
+  cat "$allow_list" > "$new_list"
+}
+install_list() {
+  reload_proxy "$new_list" || die "$allow_list is unchanged"
+  cat "$new_list" > "$allow_list" \
+    || { trap - EXIT; die "couldn't write $allow_list: the list $guest's proxy now runs on is in $new_list"; }
 }
 
 # The hosts the proxy refused, from its log: CONNECT host:port, or a plain HTTP URL.
@@ -310,26 +373,30 @@ allow_hosts() {
     matches '\.?[A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?(\.[A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?)+' "$host" \
       || die "not a hostname: $host"
   done
+  new_list
   # A list edited by hand may lack its last newline: the first host added would join that line.
-  [ ! -s "$allow_list" ] || [ -z "$(tail -c 1 "$allow_list")" ] || echo >> "$allow_list"
+  [ ! -s "$new_list" ] || [ -z "$(tail -c 1 "$new_list")" ] || echo >> "$new_list"
   for host in "$@"; do
-    grep -qxF -e "$host" "$allow_list" || printf '%s\n' "$host" >> "$allow_list"
+    grep -qixF -e "$host" "$new_list" \
+      || printf '%s\n' "$host" | tr '[:upper:]' '[:lower:]' >> "$new_list"
   done
-  reload_proxy
+  install_list
 }
 
-# Each host must be on the list as given: a line of its own. The proxy refuses it from the next
+# Each host must be on the list as given, whatever its case (Squid matches names without regard
+# to it, so allow writes them in lower case): a line of its own. The proxy refuses it from the next
 # connection on; one already open stays until it closes.
 disallow_hosts() {
   [ "$egress" = allowlist ] || die "$guest has no allow-list (profile $profile)"
   for host in "$@"; do
-    grep -qxF -e "$host" "$allow_list" || die "$host isn't on $guest's allow-list"
+    grep -qixF -e "$host" "$allow_list" || die "$host isn't on $guest's allow-list"
   done
+  new_list
   for host in "$@"; do
-    kept=$(grep -vxF -e "$host" "$allow_list" || true)
-    printf '%s\n' "$kept" > "$allow_list"
+    kept=$(grep -vixF -e "$host" "$new_list" || true)
+    printf '%s\n' "$kept" > "$new_list"
   done
-  reload_proxy
+  install_list
 }
 
 # ---- Lifecycle -------------------------------------------------------------------------------
@@ -419,13 +486,15 @@ start_guest() {
 # it, and Docker removes no network that has containers.
 remove_containers() {
   guest_containers | xargs docker rm -f -v >/dev/null 2>&1 || true  # -v: also anonymous volumes
+  docker rm -f "$guest-check" >/dev/null 2>&1 || true   # what an interrupted check_proxy_config left
 }
 
 # Removing a guest removes the only copy of whatever in its home was never fetched or pushed, so
 # it asks. Its allow-list goes with it: a later guest of the same name starts from the default.
 remove_guest() {
   [ -n "$(guest_containers)" ] || docker volume inspect "$home_volume" >/dev/null 2>&1 \
-    || docker network inspect "$guest" >/dev/null 2>&1 || die "no guest $guest"
+    || docker network inspect "$guest" >/dev/null 2>&1 \
+    || docker container inspect "$guest-check" >/dev/null 2>&1 || die "no guest $guest"
   printf 'cayo: remove %s with its home volume (its repos, and any work not fetched or pushed)? [y/N] ' "$guest"
   read -r answer || answer=
   case $answer in y|Y) ;; *) die "not removed" ;; esac
@@ -440,6 +509,7 @@ remove_guest() {
 
 recreate_guest() {
   require_images
+  check_proxy_config
   ports=$(forwarded_ports "$guest")
   # The hosts it reaches directly were given to `cayo new`; they are kept unless the environment
   # gives them again.
@@ -695,7 +765,8 @@ case $command in
     guest_context "$1" "$2"; shift 2
     case $command in new|rm) ;; *) require_guest ;; esac
     case $command in
-      new)      require_free; require_images; remove_containers; new_guest; verify_new; guest_init ;;
+      new)      require_free; require_images; check_proxy_config; remove_containers
+                new_guest; verify_new; guest_init ;;
       rm)       remove_guest ;;
       recreate) recreate_guest ;;
       reinit)   reinit_guest ;;
@@ -704,7 +775,7 @@ case $command in
       exec)     enter_guest "$@" ;;
       port)     forward_port "$@" ;;
       unport)   remove_port "$@" ;;
-      reload)   reload_proxy ;;
+      reload)   reload_proxy || die "$guest-proxy keeps the configuration it had" ;;
       denied)   denied_hosts ;;
       allow)    allow_hosts "$@" ;;
       disallow) disallow_hosts "$@" ;;

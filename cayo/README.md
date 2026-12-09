@@ -171,7 +171,7 @@ Allowing a host, with the guest running:
 
 1. `cayo denied trusted shop` lists the hosts its proxy refused (`cayo verify`'s own probes show up there too).
 2. Decide: the exact name rather than a whole domain, and whether the host stores data for any account (below).
-3. `cayo allow trusted shop api.example.com` adds it and reloads the proxy; nothing restarts. Editing the file and running `cayo reload` does the same, but `cayo allow` also checks each entry is a hostname: Squid reads every word on a line as a separate name.
+3. `cayo allow trusted shop api.example.com` adds it and reloads the proxy; nothing restarts. Editing the file and running `cayo reload` does the same, but `cayo allow` also checks each entry is a hostname: Squid reads every word on a line as a separate name. Squid refuses a list in which one entry covers another (`.github.com` next to `api.github.com`): `cayo allow` and `cayo reload` then show its complaint, and the proxy keeps the list it had.
 
 `cayo disallow trusted shop api.example.com` takes a host off again: the proxy refuses it from the next connection on, while one that is already open stays until it closes.
 
