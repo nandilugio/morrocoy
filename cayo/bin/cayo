@@ -390,7 +390,7 @@ remove_guest() {
   docker network rm "$guest" >/dev/null 2>&1 || ! docker network inspect "$guest" >/dev/null 2>&1 \
     || echo "cayo: kept the network $guest: other containers are on it (dev services?)"
   ! docker volume inspect "$home_volume" >/dev/null 2>&1 || docker volume rm "$home_volume" >/dev/null
-  rm -f "$allow_list"
+  [ "$egress" != allowlist ] || rm -f "$allow_list"   # a hostile guest of that name has none
   rmdir "$exchange_dir" 2>/dev/null || [ ! -d "$exchange_dir" ] \
     || echo "cayo: kept $exchange_dir, which isn't empty"
 }

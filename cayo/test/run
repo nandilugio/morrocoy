@@ -210,6 +210,9 @@ if in_vm info >/dev/null 2>&1; then
   refuses "hostile-web: has no allow-list to add to" "$cayo" allow hostile-web selftest.a example.com
   refuses "hostile-web: reinit is refused" "$cayo" reinit hostile-web selftest.a
   check "hostile-web: verify passes" "$cayo" verify hostile-web selftest.a
+  touch "$CAYO_DIR/egress/$a.txt"   # as a trusted guest of the same name would have
+  echo y | "$cayo" rm hostile-web selftest.a >/dev/null 2>&1
+  check "hostile-web: rm leaves the allow-list of a trusted guest of that name" [ -e "$CAYO_DIR/egress/$a.txt" ]
   check "hostile-sample: new" "$cayo" new hostile-sample selftest.c
   check "hostile-sample: verify passes" "$cayo" verify hostile-sample selftest.c
 else
