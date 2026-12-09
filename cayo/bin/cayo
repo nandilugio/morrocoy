@@ -331,7 +331,7 @@ forward_port() {
   printf '%s\n' "$1" | grep -Eqx '[0-9]+(:[0-9]+)?' || die "not a port, or <port>:<guest-port>: $1"
   host_port=${1%%:*}; guest_port=${1#*:}
   forwarder="$guest-port-$host_port"
-  ! docker inspect "$forwarder" >/dev/null 2>&1 || die "port $host_port is already forwarded"
+  ! docker container inspect "$forwarder" >/dev/null 2>&1 || die "port $host_port is already forwarded"
   sidecar_options
   # shellcheck disable=SC2086 # $sidecar is a list of options
   docker run -d --name "$forwarder" --label cayo.role=port $sidecar \
@@ -373,7 +373,7 @@ remove_containers() {
 forwarded_ports() {
   docker ps -a --filter "label=cayo.guest=$guest" --filter label=cayo.role=port \
     --format '{{.Names}}' | while read -r forwarder; do
-    docker inspect -f '{{range $p, $b := .HostConfig.PortBindings}}{{(index $b 0).HostPort}}:{{$p}}{{end}}' \
+    docker container inspect -f '{{range $p, $b := .HostConfig.PortBindings}}{{(index $b 0).HostPort}}:{{$p}}{{end}}' \
       "$forwarder" | sed 's#/tcp$##'
   done
 }
@@ -414,7 +414,7 @@ recreate_guest() {
   require_images
   ports=$(forwarded_ports)
   # The hosts it reaches directly were given to `cayo new`; they are kept unless given again.
-  kept=$(docker inspect -f '{{range .Config.Env}}{{println .}}{{end}}' "$guest" \
+  kept=$(docker container inspect -f '{{range .Config.Env}}{{println .}}{{end}}' "$guest" \
     | sed -n 's/^no_proxy=localhost,127\.0\.0\.1,\{0,1\}//p')
   CAYO_NO_PROXY=${CAYO_NO_PROXY:-$kept}
   remove_containers
@@ -448,7 +448,7 @@ verify_guest() (
   host_address=192.168.5.2           # the host, as containers in colima's VMs reach it
 
   result() { if [ "$1" -eq 0 ]; then echo "ok    $2"; else echo "FAIL  $2"; fails=$((fails + 1)); fi; }
-  inspect() { docker inspect -f "$1" "$guest"; }
+  inspect() { docker container inspect -f "$1" "$guest"; }
 
   # The container's shape.
   [ "$(inspect '{{.HostConfig.Privileged}}')" = false ]; result $? "not privileged"
