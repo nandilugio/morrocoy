@@ -45,6 +45,14 @@ bin=$(dirname "$(readlink -f "$0")")
 root=$(cd "$bin/.." && pwd)
 user_dir=${CAYO_DIR:-$HOME/.cayo}   # CAYO_DIR: another directory, as test/run uses
 
+# What the environment gives, noted before any default is set. Names from env's output are only
+# candidates: a line of some other variable's value can look like one. Kept when the variable
+# really is set.
+from_env=
+for var in $(env | sed -n 's/^\(CAYO_NO_PROXY\)=.*/\1/p; s/^\(CAYO_INIT_[A-Za-z0-9_]*\)=.*/\1/p'); do
+  ! eval "[ -n \"\${$var+set}\" ]" || from_env="$from_env $var"
+done
+
 # Settings, overridable in ~/.cayo/config, a shell file of these variables (README.md). Not in
 # the environment, which sets only CAYO_DIR, CAYO_NO_PROXY and the CAYO_INIT_* variables: those
 # are per command, so what the environment gives wins over the file.
@@ -54,7 +62,6 @@ CAYO_VM_TRUSTED_MOUNTS=                     # more host paths for cayo-vm-truste
 CAYO_VM_TRUSTED_CPUS=4; CAYO_VM_TRUSTED_MEMORY=8   # each VM's size: CPUs, and memory in GiB
 CAYO_VM_HOSTILE_CPUS=2; CAYO_VM_HOSTILE_MEMORY=2
 CAYO_NO_PROXY=${CAYO_NO_PROXY:-}            # hosts a new guest reaches directly (its dev services)
-from_env=$(env | sed -n 's/^\(CAYO_NO_PROXY\)=.*/\1/p; s/^\(CAYO_INIT_[A-Za-z0-9_]*\)=.*/\1/p' | tr '\n' ' ')
 for var in $from_env; do eval "env_$var=\${$var-}"; done
 [ ! -f "$user_dir/config" ] || . "$user_dir/config"
 for var in $from_env; do eval "$var=\$env_$var"; done
@@ -279,8 +286,9 @@ reload_proxy() {
 # The hosts the proxy refused, from its log: CONNECT host:port, or a plain HTTP URL.
 denied_hosts() {
   [ "$egress" != none ] || die "$guest has no network, so no proxy"
-  docker exec "$guest-proxy" cat /var/log/squid/access.log \
-    | awk '$4 ~ /DENIED/ { print $7 }' | sed -E 's#^[a-z]+://##; s#[:/].*##' \
+  log=$(docker exec "$guest-proxy" cat /var/log/squid/access.log 2>/dev/null) \
+    || die "can't read the log of $guest-proxy: is it running? (cayo start $profile $name)"
+  printf '%s\n' "$log" | awk '$4 ~ /DENIED/ { print $7 }' | sed -E 's#^[a-z]+://##; s#[:/].*##' \
     | sort | uniq -c | sort -rn
 }
 
@@ -326,7 +334,7 @@ new_guest() {
   dotfiles=$(guest_dotfiles)
   if [ -n "$dotfiles" ]; then
     set -- "$@" -v "$dotfiles:$CAYO_DOTFILES_MOUNT:ro"
-  elif [ "$egress" = allowlist ]; then
+  elif [ "$egress" = allowlist ] && [ -n "$CAYO_DOTFILES" ]; then
     echo "cayo: no dotfiles for $guest: CAYO_DOTFILES ($CAYO_DOTFILES) doesn't exist"
   fi
 
@@ -421,7 +429,7 @@ remove_guest() {
 
 recreate_guest() {
   require_images
-  ports=$(forwarded_ports)
+  ports=$(forwarded_ports "$guest")
   # The hosts it reaches directly were given to `cayo new`; they are kept unless the environment
   # gives them again.
   kept=$(docker container inspect -f '{{range .Config.Env}}{{println .}}{{end}}' "$guest" \
@@ -429,8 +437,11 @@ recreate_guest() {
   case " $from_env " in *" CAYO_NO_PROXY "*) ;; *) CAYO_NO_PROXY=$kept ;; esac
   remove_containers
   new_guest
-  for port in $ports; do forward_port "$port"; done
+  unforwarded=
+  for port in $ports; do (forward_port "$port") || unforwarded="$unforwarded $port"; done
+  [ -z "$unforwarded" ] || echo "cayo: these ports of $guest are no longer forwarded:$unforwarded" >&2
   verify_new
+  [ -z "$unforwarded" ] || exit 1
 }
 
 # ---- Ports -----------------------------------------------------------------------------------
@@ -440,7 +451,7 @@ recreate_guest() {
 # to the host's 127.0.0.1.
 forward_port() {
   [ "$egress" != none ] || die "$guest has no network, so no ports to forward"
-  matches '[0-9]+(:[0-9]+)?' "$1" || die "not a port, or <port>:<guest-port>: $1"
+  matches '[1-9][0-9]*(:[1-9][0-9]*)?' "$1" || die "not a port, or <port>:<guest-port>: $1"
   host_port=${1%%:*}; guest_port=${1#*:}
   forwarder="$guest-port-$host_port"
   ! docker container inspect "$forwarder" >/dev/null 2>&1 || die "port $host_port is already forwarded"
@@ -455,14 +466,15 @@ forward_port() {
 }
 
 remove_port() {
-  matches '[0-9]+' "$1" || die "not a port: $1"
+  matches '[1-9][0-9]*' "$1" || die "not a port: $1"
   docker container inspect "$guest-port-$1" >/dev/null 2>&1 || die "port $1 isn't forwarded to $guest"
   docker rm -f "$guest-port-$1" >/dev/null
 }
 
-# The forwarded ports, as <host-port>:<guest-port>, read from the forwarders themselves.
+# forwarded_ports <container>: a guest's forwarded ports, as <host-port>:<guest-port>, read from
+# the forwarders themselves.
 forwarded_ports() {
-  docker ps -a --filter "label=cayo.guest=$guest" --filter label=cayo.role=port \
+  docker ps -a --filter "label=cayo.guest=$1" --filter label=cayo.role=port \
     --format '{{.Names}}' | while read -r forwarder; do
     docker container inspect -f '{{range $p, $b := .HostConfig.PortBindings}}{{(index $b 0).HostPort}}:{{$p}}{{end}}' \
       "$forwarder" | sed 's#/tcp$##'
@@ -614,15 +626,17 @@ verify_new() {
 
 # On every running guest of every running VM: after upgrading colima or Docker, say.
 verify_all() {
-  failed=
+  failed=; checked=
   for vm in $vms; do
     vm_running "$vm" || continue
     for found in $(docker --context "colima-$vm" ps --filter label=cayo.role=guest \
         --format '{{.Label "cayo.profile"}}/{{.Names}}'); do
       guest_context "${found%%/*}" "${found#*/cayo-guest-}"
+      checked=1
       verify_briefly || failed="$failed $guest"
     done
   done
+  [ -n "$checked" ] || die "no guest is running, so nothing was checked"
   [ -z "$failed" ] || die "failing their checks:$failed"
 }
 
@@ -637,10 +651,10 @@ list_guests() {
     else echo "$vm  not running"; continue; fi
     docker --context "colima-$vm" ps -a --filter label=cayo.role=guest \
       --format '{{.Label "cayo.profile"}} {{.Names}} {{.State}}' | sort \
-      | while read -r profile guest state; do
+      | while read -r its_profile container state; do
           [ "$state" != exited ] || state=stopped
-          ports=$(export DOCKER_CONTEXT="colima-$vm"; forwarded_ports | tr '\n' ' ')
-          printf '  %-15s %-20s %s%s\n' "$profile" "${guest#cayo-guest-}" "$state" \
+          ports=$(export DOCKER_CONTEXT="colima-$vm"; forwarded_ports "$container" | tr '\n' ' ')
+          printf '  %-15s %-20s %s%s\n' "$its_profile" "${container#cayo-guest-}" "$state" \
             "${ports:+  ports: ${ports% }}"
         done
   done

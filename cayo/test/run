@@ -36,7 +36,7 @@ echo 'echo "$CAYO_PROFILE $CAYO_NAME $CAYO_INIT_WORD" > "$HOME/init-ran"' > "$CA
 echo 'CAYO_INIT_WORD=from-config; CAYO_NO_PROXY=from-config' > "$CAYO_DIR/config"   # the environment wins
 remove_guests() {
   docker --context colima-cayo-vm-trusted rm -f selftest-svc selftest-dns >/dev/null 2>&1
-  for g in "trusted selftest.a" "trusted selftest_a" "public selftest.c" \
+  for g in "trusted selftest.a" "trusted selftest_a" "public selftest.c" "trusted selftest.c" \
            "hostile-web selftest.a" "hostile-sample selftest.c"; do
     # shellcheck disable=SC2086 # profile and name
     echo y | "$cayo" rm $g >/dev/null 2>&1
@@ -104,6 +104,7 @@ listen='$s=IO::Socket::INET->new(Listen=>5,LocalAddr=>"0.0.0.0",LocalPort=>8000,
 serve() { in_vm exec -d "$a" perl -MIO::Socket::INET -e "$listen"; sleep 1; }
 serve
 is "port: the host reaches the guest's server" "$(curl -s -m 5 "http://127.0.0.1:$port/")" from-guest
+refuses "port: refuses a port written with a leading zero" "$cayo" port trusted selftest.a 018732
 is "port: refuses what isn't a port" "$("$cayo" port trusted selftest.a web 2>&1)" "cayo: not a port, or <port>:<guest-port>: web"
 is "ls: shows the forwarded port" "$("$cayo" ls | awk '$2 == "selftest.a" { print $4, $5 }')" "ports: $port:8000"
 refuses "port: refuses a port already forwarded" "$cayo" port trusted selftest.a "$port:8000"
@@ -255,7 +256,7 @@ if in_vm info >/dev/null 2>&1; then
   check "hostile-web: rm leaves the allow-list of a trusted guest of that name" [ -e "$CAYO_DIR/egress/$a.txt" ]
   check "hostile-sample: new" "$cayo" new hostile-sample selftest.c
   refuses "hostile-sample: has no ports to forward" "$cayo" port hostile-sample selftest.c "$port"
-  is "hostile-sample: and no forwarder is left" "$(names -a --filter label=cayo.role=port)" ""
+  is "hostile-sample: and no forwarder is left" "$(names -a --filter label=cayo.guest=cayo-guest-selftest.c --filter label=cayo.role=port)" ""
   check "hostile-sample: verify passes" "$cayo" verify hostile-sample selftest.c
 else
   echo "skip  hostile profiles (VM $vm isn't running: cayo vm start hostile)"

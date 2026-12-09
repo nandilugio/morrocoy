@@ -11,4 +11,4 @@ if [ -n "${CAYO_INIT_GIT_NAME:-}" ]; then git config --global user.name "$CAYO_I
 if [ -n "${CAYO_INIT_GIT_EMAIL:-}" ]; then git config --global user.email "$CAYO_INIT_GIT_EMAIL"; fi
 
 # Link the dotfiles into place.
-#ln -s ~/.dotfiles/nvim ~/.config/nvim
+#mkdir -p ~/.config && ln -sfn ~/.dotfiles/nvim ~/.config/nvim
