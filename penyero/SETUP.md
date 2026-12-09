@@ -14,9 +14,9 @@ Terms (guest, profile, privileged side, broker) are as defined in
 
 ## 1. cayo as the deployment
 
-cayo started as this document's reference deployment and became its own project; its README covers
-installing it, its VMs, guests, egress, image, the git review flow, dev services, host exposure and
-verification. It meets the deployment contract (SPEC.md §4):
+cayo started as this document's reference deployment and became a component of its own; its
+README covers installing it, its VMs, guests, egress, image, the git review flow, dev services,
+host exposure and verification. It meets the deployment contract (SPEC.md §4):
 
 1. **Separation.** Guests run in colima VMs that mount only their exchange directories and,
    read-only (enforced by the host), the human's dotfiles and whatever `CAYO_VM_TRUSTED_MOUNTS`
@@ -25,7 +25,8 @@ verification. It meets the deployment contract (SPEC.md §4):
    §3.
 3. **No path back.** Guests get no runtime socket, no capabilities, no privilege escalation and no
    terminal device of the host's (cayo's README).
-4. **One guest per trust domain:** a cayo guest per project and profile.
+4. **One guest per trust domain:** a cayo guest holds the projects of one trust domain, under
+   one profile.
 5. **Profiles are real.** cayo's profiles are SPEC.md §3's reference set (`trusted`, `public`,
    `hostile-web`, `hostile-sample`), with their mounts and egress; `cayo verify` checks a guest
    against them. `hostile-*` guests run in a VM of their own and get no broker.
