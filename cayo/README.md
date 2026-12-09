@@ -287,6 +287,8 @@ Checked on colima 0.10.3 for all three profile shapes across both VMs, including
 
 `test/run` exercises every guest command against the running `cayo-vm-trusted` (and the hostile profiles, when `cayo-vm-hostile` runs too): it creates guests named `selftest.a` and `selftest_a`, checks them and removes them, in about fifteen seconds. It uses a configuration directory of its own (`CAYO_DIR`, which stands in for `~/.cayo`), so your settings, image layers and guests aren't involved. It runs [shellcheck](https://www.shellcheck.net) first, if installed.
 
+What it doesn't cover, and is checked by hand: the dotfiles mount (its configuration has none; `cayo verify` on a guest of yours checks it), `cayo vm` starting, stopping and deleting a VM, `cayo build`, and the manual items of Verification.
+
 ## Other platforms
 
 On a Linux host, colima runs its VMs with QEMU, which should keep this shape **(verify)**. Without a VM, containers share the host's kernel and a container escape is a host compromise; cayo doesn't support that.

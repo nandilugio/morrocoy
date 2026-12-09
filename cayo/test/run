@@ -47,6 +47,12 @@ vm="cayo-vm-trusted"
 in_vm info >/dev/null 2>&1 || { echo "test/run: VM $vm isn't running: cayo vm start trusted" >&2; exit 1; }
 a="cayo-guest-selftest.a"; b="cayo-guest-selftest_a"
 
+# ---- what is refused before anything is touched -----------------------------------------------
+"$cayo" >/dev/null 2>&1; is "no arguments: the usage, and exit 64" $? 64
+refuses "new: refuses a name with a '-'" "$cayo" new trusted self-test
+refuses "new: refuses an unknown profile" "$cayo" new friendly selftest.a
+refuses "vm: refuses an unknown VM" "$cayo" vm start cayo-vm-trusted
+
 # ---- new -------------------------------------------------------------------------------------
 check "new: creates a guest" env CAYO_INIT_WORD=hello CAYO_NO_PROXY=app-search "$cayo" new trusted selftest.a
 is "new: the guest and its proxy carry its label" "$(names -a --filter "label=cayo.guest=$a")" "$a $a-proxy "
@@ -99,6 +105,8 @@ refuses "port: refuses a guest that doesn't exist" "$cayo" port trusted selftest
 is "port: and leaves no forwarder for it" "$(names -a --filter label=cayo.guest=cayo-guest-selftest.c)" ""
 refuses "denied: fails for a guest that doesn't exist" "$cayo" denied trusted selftest.c
 refuses "exec: refuses the guest under another profile" "$cayo" exec public selftest.a true
+is "exec: without a command, a login shell in ~/src" "$(echo pwd | "$cayo" exec trusted selftest.a)" /home/cayo/src
+"$cayo" exec trusted selftest.a sh -c 'exit 7'; is "exec: returns the command's status" $? 7
 is "exec: works without a terminal" "$(echo 'echo piped' | "$cayo" exec trusted selftest.a sh)" piped
 echo 'git init -q ~/src/r && git -C ~/src/r -c user.name=t -c user.email=t@example.org commit -q --allow-empty -m one' \
   | "$cayo" exec trusted selftest.a sh
@@ -155,7 +163,17 @@ refuses "rm: its allow-list is gone" [ -e "$CAYO_DIR/egress/$a.txt" ]
 refuses "rm: its empty exchange directory is gone" [ -e "$HOME/cayo-exchange/$vm/$a" ]
 is "rm: the look-alike guest is untouched" "$(names --filter "label=cayo.guest=$b")" "$b $b-proxy "
 refuses "rm: refuses a guest that doesn't exist" sh -c "echo y | '$cayo' rm trusted selftest.a"
+touch "$HOME/cayo-exchange/$vm/$b/kept"
 echo y | "$cayo" rm trusted selftest_a >/dev/null 2>&1
+check "rm: an exchange directory that isn't empty stays" [ -e "$HOME/cayo-exchange/$vm/$b/kept" ]
+rm -r "$HOME/cayo-exchange/$vm/$b"
+
+# ---- a public guest: the same shape, under its own profile -------------------------------------
+check "public: new" "$cayo" new public selftest.c
+check "public: verify passes" "$cayo" verify public selftest.c https://example.org
+echo y | "$cayo" rm public selftest.c >/dev/null 2>&1
+
+# ---- what a failed attempt leaves behind -------------------------------------------------------
 in_vm network create cayo-guest-selftest.c >/dev/null
 "$cayo" new trusted selftest.c 2>&1 | grep -q 'left from an earlier attempt'
 check "new: names a network left by a failed attempt" [ $? -eq 0 ]
@@ -169,6 +187,7 @@ vm="cayo-vm-hostile"
 if in_vm info >/dev/null 2>&1; then
   check "hostile-web: new" env CAYO_INIT_WORD=secret "$cayo" new hostile-web selftest.a
   refuses "hostile-web: guest-init never runs" in_vm exec cayo-guest-selftest.a test -e /home/cayo/init-ran
+  refuses "hostile-web: has no allow-list to add to" "$cayo" allow hostile-web selftest.a example.com
   refuses "hostile-web: reinit is refused" "$cayo" reinit hostile-web selftest.a
   check "hostile-web: verify passes" "$cayo" verify hostile-web selftest.a
   check "hostile-sample: new" "$cayo" new hostile-sample selftest.c
