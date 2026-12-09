@@ -119,6 +119,8 @@ is "exec: without a command, a login shell in ~/src" "$(echo pwd | "$cayo" exec 
 tty_run() { if script -q /dev/null true >/dev/null 2>&1; then script -q /dev/null sh -c "$1"; else script -qc "$1" /dev/null; fi; }
 is "exec: piped output has no carriage returns, even from a terminal" \
   "$(tty_run "'$cayo' exec trusted selftest.a echo x | od -c | grep -c '\\\\r'" </dev/null | tail -n 1 | tr -dc 0-9)" 0
+is "exec: a DOCKER_HOST in the environment doesn't send it elsewhere" \
+  "$(echo 'echo here' | DOCKER_HOST=unix:///nowhere "$cayo" exec trusted selftest.a sh)" here
 is "exec: works without a terminal" "$(echo 'echo piped' | "$cayo" exec trusted selftest.a sh)" piped
 echo 'git init -q ~/src/r && git -C ~/src/r -c user.name=t -c user.email=t@example.org commit -q --allow-empty -m one' \
   | "$cayo" exec trusted selftest.a sh

@@ -28,6 +28,9 @@
 # a container shape: which VM it runs in, what is mounted, and how it reaches the network. A guest
 # keeps the one it was created with, and every command names it again: a wrong one is refused.
 set -eu
+# The VM is chosen per command, by Docker context. DOCKER_HOST in the caller's environment would
+# override that silently, and send every guest command to whatever daemon it names.
+unset DOCKER_HOST
 
 usage() { sed -n '3,/^# Profiles are/p' "$0" | sed '$d; s/^# \{0,1\}//' >&2; exit 64; }
 die() { echo "cayo: $*" >&2; exit 1; }
