@@ -199,6 +199,7 @@ start_proxy() {
       echo "cayo: created $allow_list, empty: add hosts with cayo allow $profile $name <host>..."
     fi
   fi
+  sidecar_options
   # shellcheck disable=SC2086 # $sidecar is a list of options
   # The PID file of a Squid that was killed (a VM stopped under it) would keep the next one from
   # starting: the container's files outlive its processes.
@@ -260,42 +261,41 @@ disallow_hosts() {
   reload_proxy
 }
 
+# The container's options are built as an argument list ("$@"), so a path with a space in it
+# stays one argument.
 new_guest() {
-  sidecar_options
-  # 1. What the profile decides: the mounts, and the egress mode.
-  mounts="-v $home_volume:/home/cayo -v $exchange_dir:/home/cayo/exchange"
+  # 1. Storage: the home volume, the per-guest exchange directory, and for the profiles that get
+  # them, the dotfiles.
+  docker volume create --label "cayo.profile=$profile" "$home_volume" >/dev/null
+  mkdir -p "$exchange_dir"
+  set -- -v "$home_volume:/home/cayo" -v "$exchange_dir:/home/cayo/exchange"
   dotfiles=$(guest_dotfiles)
   if [ -n "$dotfiles" ]; then
-    mounts="$mounts -v $dotfiles:$CAYO_DOTFILES_MOUNT:ro"
+    set -- "$@" -v "$dotfiles:$CAYO_DOTFILES_MOUNT:ro"
   elif [ "$egress" = allowlist ]; then
     echo "cayo: no dotfiles for $guest: CAYO_DOTFILES ($CAYO_DOTFILES) doesn't exist"
   fi
 
-  # 2. Storage: the home volume and the per-guest exchange directory.
-  docker volume create --label "cayo.profile=$profile" "$home_volume" >/dev/null
-  mkdir -p "$exchange_dir"
-
-  # 3. Network: none at all, or an internal network whose only way out is the proxy.
+  # 2. Network: none at all, or an internal network whose only way out is the proxy.
   if [ "$egress" = none ]; then
-    network="--network none"
+    set -- "$@" --network none
   else
     docker network create --internal "$guest" >/dev/null
     start_proxy
     proxy="http://$guest-proxy:3128"
     no_proxy="localhost,127.0.0.1${CAYO_NO_PROXY:+,$CAYO_NO_PROXY}"
-    network="--network $guest \
-      -e http_proxy=$proxy -e https_proxy=$proxy -e HTTP_PROXY=$proxy -e HTTPS_PROXY=$proxy \
-      -e no_proxy=$no_proxy -e NO_PROXY=$no_proxy"
+    set -- "$@" --network "$guest" \
+      -e "http_proxy=$proxy" -e "https_proxy=$proxy" -e "HTTP_PROXY=$proxy" -e "HTTPS_PROXY=$proxy" \
+      -e "no_proxy=$no_proxy" -e "NO_PROXY=$no_proxy"
   fi
 
-  # 4. The guest: no capabilities, no privilege escalation, idle until something execs into it.
+  # 3. The guest: no capabilities, no privilege escalation, idle until something execs into it.
   # --restart unless-stopped, here and on the sidecars: a VM start brings them back, unless
   # `cayo stop` stopped them.
-  # shellcheck disable=SC2086 # $network and $mounts are lists of options
   docker run -d --name "$guest" --hostname "$guest" --init --restart unless-stopped \
     --label "cayo.guest=$guest" --label cayo.role=guest --label "cayo.profile=$profile" \
     --cap-drop ALL --security-opt no-new-privileges:true \
-    -e TERM=xterm-256color $network $mounts \
+    -e TERM=xterm-256color "$@" \
     "$(guest_image "$profile")" sleep infinity >/dev/null
 }
 
