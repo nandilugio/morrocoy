@@ -1,10 +1,12 @@
 #!/bin/sh
-# test/run: exercise cayo against the running cayo-vm-trusted (and cayo-vm-hostile, if it runs).
-# It creates guests named selftest.a and selftest_a (names one pattern would confuse) and
-# selftest.c, checks each command on them, and removes them. It uses a configuration directory of
-# its own (CAYO_DIR), so your ~/.cayo, your image layers and your guests are not involved; host
-# port 18731 must be free. It needs the network: its allow-list holds example.org. It runs
-# test/unit first, and shellcheck on itself, if installed.
+# test/run: exercise cayo in two VMs of the tests' own, cayo-test-vm-trusted and
+# cayo-test-vm-hostile, with a configuration, dotfiles and exchange directories of their own, in a
+# temporary directory: nothing of yours is involved, not ~/.cayo, not your VMs or guests, not your
+# dotfiles. The VMs are small (1 CPU, 1 GB) and are kept, stopped, between runs: each run boots
+# them, empties them of containers, volumes and networks, and rebuilds their images from this
+# checkout. The first run creates them, which takes a few minutes. `test/run clean` deletes them.
+# It needs colima and docker, the network (its allow-list holds example.org), and host port 18731
+# free. It runs test/unit first, and shellcheck on itself, if installed.
 set -u
 root=$(cd "$(dirname "$0")/.." && pwd)
 cayo="$root/bin/cayo"
@@ -32,25 +34,53 @@ else
   echo "skip  shellcheck (not installed)"
 fi
 
-CAYO_DIR=$(mktemp -d); export CAYO_DIR
-mkdir -p "$CAYO_DIR/egress"
+# ---- the tests' own world ----------------------------------------------------------------------
+export CAYO_VM_PREFIX=cayo-test-vm-
+trusted="${CAYO_VM_PREFIX}trusted"; hostile="${CAYO_VM_PREFIX}hostile"
+if [ "${1:-}" = clean ]; then
+  for vm in "$trusted" "$hostile"; do colima delete --data --force --profile "$vm"; done
+  exit
+fi
+[ $# -eq 0 ] || { echo "usage: test/run [clean]" >&2; exit 64; }
+
+CAYO_DIR=$(cd "$(mktemp -d)" && pwd -P); export CAYO_DIR   # its real path: the VMs mount parts of it
+mkdir -p "$CAYO_DIR/egress" "$CAYO_DIR/dotfiles"
+echo dotfile > "$CAYO_DIR/dotfiles/a-dotfile"
 echo example.org > "$CAYO_DIR/egress/default.txt"
 echo 'echo "$CAYO_PROFILE $CAYO_NAME $CAYO_INIT_WORD" > "$HOME/init-ran"' > "$CAYO_DIR/guest-init"
-echo 'CAYO_INIT_WORD=from-config; CAYO_NO_PROXY=from-config' > "$CAYO_DIR/config"   # the environment wins
-remove_guests() {
-  docker --context colima-cayo-vm-trusted rm -f selftest-svc selftest-dns selftest-capture >/dev/null 2>&1
-  for g in "trusted selftest.a" "trusted selftest_a" "public selftest.c" "trusted selftest.c" \
-           "hostile-web selftest.a" "hostile-sample selftest.c"; do
-    # shellcheck disable=SC2086 # profile and name
-    echo y | "$cayo" rm $g >/dev/null 2>&1
-  done
-}
-trap 'remove_guests; rm -rf "$CAYO_DIR"' EXIT
+cat > "$CAYO_DIR/config.base" <<EOF
+CAYO_EXCHANGE=$CAYO_DIR/exchange
+CAYO_VM_TRUSTED_CPUS=1; CAYO_VM_TRUSTED_MEMORY=1
+CAYO_VM_HOSTILE_CPUS=1; CAYO_VM_HOSTILE_MEMORY=1
+CAYO_INIT_WORD=from-config; CAYO_NO_PROXY=from-config   # the environment wins
+EOF
+# config [line]: the tests' configuration, with one more line when a test needs one.
+config() { { cat "$CAYO_DIR/config.base"; echo "${1:-}"; } > "$CAYO_DIR/config"; }
+config
+stop_vms() { for kind in trusted hostile; do "$cayo" vm stop "$kind" >/dev/null 2>&1; done; }
+trap 'stop_vms; rm -rf "$CAYO_DIR"' EXIT
 trap 'exit 1' INT TERM HUP PIPE
-remove_guests   # what a run that was killed left behind
 
-vm="cayo-vm-trusted"
-in_vm info >/dev/null 2>&1 || { echo "test/run: VM $vm isn't running: cayo vm start trusted" >&2; exit 1; }
+# Each run starts from VMs booted now, with this run's directories mounted, and holding nothing an
+# earlier run left but Docker's build cache.
+echo "test/run: starting the tests' VMs (the first time, creating them and building their images takes a few minutes)" >&2
+stop_vms
+for kind in trusted hostile; do
+  "$cayo" vm start "$kind" > "$CAYO_DIR/start.log" 2>&1 \
+    || { cat "$CAYO_DIR/start.log" >&2; echo "test/run: can't start the $kind VM" >&2; exit 1; }
+  ok "vm start: the $kind VM starts, with its mounts and size"
+done
+for vm in "$trusted" "$hostile"; do
+  for kind in container volume network; do
+    case $kind in network) left=$(in_vm network ls -q --filter type=custom) ;; container) left=$(in_vm ps -aq) ;;
+                  volume) left=$(in_vm volume ls -q) ;; esac
+    # shellcheck disable=SC2086 # a list of ids
+    [ -z "$left" ] || in_vm "$kind" rm -f $left >/dev/null
+  done
+done
+check "build: rebuilds the images in both VMs, from this checkout" "$cayo" build
+vm=$trusted
+is "vm start: with the size the configuration gives" "$(in_vm info -f '{{.NCPU}}')" 1
 a="cayo-guest-selftest.a"; b="cayo-guest-selftest_a"
 
 # ---- what is refused before anything is touched -----------------------------------------------
@@ -67,7 +97,9 @@ is "new: the guest and its proxy carry its label" "$(names -a --filter "label=ca
 is "new: the guest records its profile" "$(in_vm inspect -f '{{index .Config.Labels "cayo.profile"}}' "$a")" trusted
 check "new: the allow-list starts as default.txt" cmp -s "$CAYO_DIR/egress/default.txt" "$CAYO_DIR/egress/$a.txt"
 is "new: guest-init ran in the guest, with the environment's variables over the config's" "$(echo 'cat ~/init-ran' | "$cayo" exec trusted selftest.a sh)" "trusted selftest.a hello"
-is "ls: lists the VM, running" "$("$cayo" ls | grep -c '^cayo-vm-trusted  running$')" 1
+is "ls: lists the VM, running" "$("$cayo" ls | grep -c "^$trusted  running\$")" 1
+is "new: the guest sees the dotfiles" "$("$cayo" exec trusted selftest.a cat /home/cayo/.dotfiles/a-dotfile)" dotfile
+refuses "new: and can't write to them" "$cayo" exec trusted selftest.a touch /home/cayo/.dotfiles/mine
 is "ls: lists the guest under it, with its profile and state" "$("$cayo" ls | awk '$2 == "selftest.a" { print $1, $3 }')" "trusted running"
 refuses "an argument too many is refused" "$cayo" stop trusted selftest.a now
 is "and nothing was done" "$(names --filter "label=cayo.guest=$a")" "$a $a-proxy "
@@ -266,34 +298,25 @@ echo "$seen" | grep -Eq " ($way_out|docker0) .*> 1\.1\.1\.9\."; refuses "and the
 
 # ---- what the VMs see of the host --------------------------------------------------------------
 # Each VM mounts its exchange root, writable, and whatever else it was started with, read-only:
-# the dotfiles, for one. Read-only must hold against root in the VM, where an escape from a
-# container would land: the host enforces it. (If it ever didn't, this would leave an empty
-# .cayo-selftest in that directory on the host, which is removed.)
+# here the tests' dotfiles. Read-only must hold against root in the VM, where an escape from a
+# container would land: the host enforces it.
 vm_sh() { colima ssh -p "$1" -- sh -c "$2" </dev/null; }
-mounts=$(vm_sh cayo-vm-trusted mount | awk '$5 == "virtiofs" { print $3, $6 }')
+mounts=$(vm_sh "$trusted" mount | awk '$5 == "virtiofs" { print $3, $6 }')
 is "the trusted VM's only writable mount is its exchange root" \
-  "$(echo "$mounts" | awk '$2 ~ /^\(rw/ { print $1 }')" "$HOME/cayo-exchange/cayo-vm-trusted"
-read_only=$(echo "$mounts" | awk '$2 ~ /^\(ro/ { print $1 }')
-[ -n "$read_only" ] || echo "skip  read-only mounts (the trusted VM has none: no dotfiles)"
-for path in $read_only; do
-  refuses "root in the VM can't write to $path" vm_sh cayo-vm-trusted "sudo touch '$path/.cayo-selftest'"
-  # Root can flip the VM's own flag for the mount to read-write; the host still refuses the write.
-  # The flag is put back: it is what the first check of this section reads.
-  refuses "nor after remounting it read-write" vm_sh cayo-vm-trusted \
-    "sudo mount -o remount,rw '$path'; sudo touch '$path/.cayo-selftest'"
-  vm_sh cayo-vm-trusted "sudo mount -o remount,ro '$path'"
-  rm -f "$path/.cayo-selftest"
-done
+  "$(echo "$mounts" | awk '$2 ~ /^\(rw/ { print $1 }')" "$CAYO_DIR/exchange/$trusted"
+is "and its only other mount is the dotfiles, read-only" \
+  "$(echo "$mounts" | awk '$2 ~ /^\(ro/ { print $1 }')" "$CAYO_DIR/dotfiles"
+refuses "root in the VM can't write to the dotfiles" vm_sh "$trusted" "sudo touch '$CAYO_DIR/dotfiles/written'"
+# Root can flip the VM's own flag for the mount to read-write; the host still refuses the write.
+refuses "nor after remounting them read-write" vm_sh "$trusted" \
+  "sudo mount -o remount,rw '$CAYO_DIR/dotfiles'; sudo touch '$CAYO_DIR/dotfiles/written'"
+refuses "and nothing was written on the host" [ -e "$CAYO_DIR/dotfiles/written" ]
 
 # ---- a missing image -------------------------------------------------------------------------
-if in_vm image inspect cayo-image-public >/dev/null 2>&1; then
-  echo "skip  new without its image (an image cayo-image-public exists)"
-else
-  mkdir -p "$CAYO_DIR/image/public"; echo 'FROM cayo-image-base' > "$CAYO_DIR/image/public/Dockerfile"
-  refuses "new: refuses when the profile's image isn't built" "$cayo" new public selftest.c
-  refuses "new: and leaves nothing behind" in_vm network inspect cayo-guest-selftest.c
-  rm -r "$CAYO_DIR/image"
-fi
+mkdir -p "$CAYO_DIR/image/public"; echo 'FROM cayo-image-base' > "$CAYO_DIR/image/public/Dockerfile"
+refuses "new: refuses when the profile's image isn't built" "$cayo" new public selftest.c
+refuses "new: and leaves nothing behind" in_vm network inspect cayo-guest-selftest.c
+rm -r "$CAYO_DIR/image"
 
 # ---- rm --------------------------------------------------------------------------------------
 echo n | "$cayo" rm trusted selftest.a >/dev/null 2>&1
@@ -303,24 +326,23 @@ is "rm: its containers are gone" "$(names -a --filter "label=cayo.guest=$a")" ""
 refuses "rm: its home volume is gone" in_vm volume inspect "$a-home"
 refuses "rm: its network is gone" in_vm network inspect "$a"
 refuses "rm: its allow-list is gone" [ -e "$CAYO_DIR/egress/$a.txt" ]
-refuses "rm: its empty exchange directory is gone" [ -e "$HOME/cayo-exchange/$vm/$a" ]
+refuses "rm: its empty exchange directory is gone" [ -e "$CAYO_DIR/exchange/$vm/$a" ]
 is "rm: the look-alike guest is untouched" "$(names --filter "label=cayo.guest=$b")" "$b $b-proxy "
 refuses "rm: refuses a guest that doesn't exist" sh -c "echo y | '$cayo' rm trusted selftest.a"
-touch "$HOME/cayo-exchange/$vm/$b/kept"
+touch "$CAYO_DIR/exchange/$vm/$b/kept"
 echo y | "$cayo" rm trusted selftest_a >/dev/null 2>&1
-check "rm: an exchange directory that isn't empty stays" [ -e "$HOME/cayo-exchange/$vm/$b/kept" ]
-rm -r "$HOME/cayo-exchange/$vm/$b"
+check "rm: an exchange directory that isn't empty stays" [ -e "$CAYO_DIR/exchange/$vm/$b/kept" ]
 
 # ---- a public guest: the same shape, under its own profile -------------------------------------
-echo 'CAYO_DOTFILES=' > "$CAYO_DIR/config"
+config 'CAYO_DOTFILES='
 check "public: new" "$cayo" new public selftest.c
 is "an empty CAYO_DOTFILES gives a guest no dotfiles, not the current directory" \
   "$(in_vm inspect -f '{{range .Mounts}}{{.Destination}} {{end}}' cayo-guest-selftest.c | tr ' ' '\n' | sort | tr '\n' ' ')" \
   " /home/cayo /home/cayo/exchange "
-echo 'CAYO_DOTFILES=relative/path' > "$CAYO_DIR/config"
-refuses "a relative CAYO_DOTFILES is refused" "$cayo" ls
-rm "$CAYO_DIR/config"
 check "public: verify passes" "$cayo" verify public selftest.c https://example.org
+config 'CAYO_DOTFILES=relative/path'
+refuses "a relative CAYO_DOTFILES is refused" "$cayo" ls
+config
 echo y | "$cayo" rm public selftest.c >/dev/null 2>&1
 
 # ---- a guest-init that fails -----------------------------------------------------------------
@@ -351,28 +373,29 @@ in_vm volume create --label cayo.profile=trusted cayo-guest-selftest.c-home >/de
 refuses "new: refuses a home volume left by another profile's guest" "$cayo" new public selftest.c
 in_vm volume rm cayo-guest-selftest.c-home >/dev/null
 
-# ---- hostile profiles, when their VM runs ----------------------------------------------------
-vm="cayo-vm-hostile"
-if in_vm info >/dev/null 2>&1; then
-  check "hostile-web: new" env CAYO_INIT_WORD=secret CAYO_NO_PROXY=my-service "$cayo" new hostile-web selftest.a
-  in_vm inspect -f '{{range .Config.Env}}{{println .}}{{end}}' cayo-guest-selftest.a | grep -q my-service
-  refuses "hostile-web: gets none of the user's directly reached hosts" [ $? -eq 0 ]
-  refuses "hostile-web: guest-init never runs" in_vm exec cayo-guest-selftest.a test -e /home/cayo/init-ran
-  refuses "hostile-web: has no allow-list to add to" "$cayo" allow hostile-web selftest.a example.com
-  refuses "hostile-web: reinit is refused" "$cayo" reinit hostile-web selftest.a
-  is "hostile-web: plain HTTP is refused on a port that isn't the web's" "$(plain hostile-web http://example.org:8080/ selftest.a)" 403
-  check "hostile-web: verify passes" "$cayo" verify hostile-web selftest.a
-  touch "$CAYO_DIR/egress/$a.txt"   # as a trusted guest of the same name would have
-  echo y | "$cayo" rm hostile-web selftest.a >/dev/null 2>&1
-  check "hostile-web: rm leaves the allow-list of a trusted guest of that name" [ -e "$CAYO_DIR/egress/$a.txt" ]
-  check "hostile-sample: new" "$cayo" new hostile-sample selftest.c
-  refuses "hostile-sample: has no ports to forward" "$cayo" port hostile-sample selftest.c "$port"
-  is "hostile-sample: and no forwarder is left" "$(names -a --filter label=cayo.guest=cayo-guest-selftest.c --filter label=cayo.role=port)" ""
-  is "the hostile VM mounts its exchange root and nothing else" \
-    "$(vm_sh cayo-vm-hostile mount | awk '$5 == "virtiofs" { print $3 }')" "$HOME/cayo-exchange/cayo-vm-hostile"
-  check "hostile-sample: verify passes" "$cayo" verify hostile-sample selftest.c
-else
-  echo "skip  hostile profiles (VM $vm isn't running: cayo vm start hostile)"
-fi
+# ---- hostile profiles, in their VM -----------------------------------------------------------
+vm=$hostile
+check "hostile-web: new" env CAYO_INIT_WORD=secret CAYO_NO_PROXY=my-service "$cayo" new hostile-web selftest.a
+in_vm inspect -f '{{range .Config.Env}}{{println .}}{{end}}' cayo-guest-selftest.a | grep -q my-service
+refuses "hostile-web: gets none of the user's directly reached hosts" [ $? -eq 0 ]
+refuses "hostile-web: guest-init never runs" in_vm exec cayo-guest-selftest.a test -e /home/cayo/init-ran
+refuses "hostile-web: has no allow-list to add to" "$cayo" allow hostile-web selftest.a example.com
+refuses "hostile-web: reinit is refused" "$cayo" reinit hostile-web selftest.a
+is "hostile-web: plain HTTP is refused on a port that isn't the web's" "$(plain hostile-web http://example.org:8080/ selftest.a)" 403
+check "hostile-web: verify passes" "$cayo" verify hostile-web selftest.a
+touch "$CAYO_DIR/egress/$a.txt"   # as a trusted guest of the same name would have
+echo y | "$cayo" rm hostile-web selftest.a >/dev/null 2>&1
+check "hostile-web: rm leaves the allow-list of a trusted guest of that name" [ -e "$CAYO_DIR/egress/$a.txt" ]
+check "hostile-sample: new" "$cayo" new hostile-sample selftest.c
+refuses "hostile-sample: has no ports to forward" "$cayo" port hostile-sample selftest.c "$port"
+is "hostile-sample: and no forwarder is left" "$(names -a --filter label=cayo.guest=cayo-guest-selftest.c --filter label=cayo.role=port)" ""
+is "the hostile VM mounts its exchange root and nothing else" \
+  "$(vm_sh "$hostile" mount | awk '$5 == "virtiofs" { print $3 }')" "$CAYO_DIR/exchange/$hostile"
+check "hostile-sample: verify passes" "$cayo" verify hostile-sample selftest.c
+
+# ---- stopping the VMs ------------------------------------------------------------------------
+check "vm stop: the hostile VM" "$cayo" vm stop hostile
+is "ls: shows a VM that isn't up" "$("$cayo" ls | grep -c "^$hostile  not running\$")" 1
+check "vm stop: the trusted VM" "$cayo" vm stop trusted
 
 if [ "$fails" -eq 0 ]; then echo "all passed"; else echo "$fails failed"; exit 1; fi

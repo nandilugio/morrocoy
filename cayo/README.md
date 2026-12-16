@@ -280,7 +280,7 @@ Deploying runs guest-written code with your privileges; the guarantee is that wh
 
 The test suite runs them for every profile across both VMs, and checks that they can fail: for an `allowed-url` off the list, and for a guest attached to a network with a route out. The rest is manual:
 
-- What each VM sees of the host: `colima ssh -p cayo-vm-trusted -- mount | grep virtiofs` lists exactly the configured mounts, writable only the exchange root (the tests check the second part, not that the list is the one you meant).
+- What each of your VMs sees of the host: `colima ssh -p cayo-vm-trusted -- mount | grep virtiofs` lists exactly the mounts you configured, writable only the exchange root. (The tests check this in VMs of their own, with their own mounts.)
 - `git push` to upstream from a guest is refused by the server.
 - An HTTP dev service in `CAYO_NO_PROXY` answers by name; a port forwarded with `cayo port` answers on the host.
 - Dev-service containers have no route out: `docker --context colima-cayo-vm-trusted compose exec` into one and try an external address and `192.168.5.2`.
@@ -289,13 +289,14 @@ The test suite runs them for every profile across both VMs, and checks that they
 
 ## Tests
 
-`test/run` exercises every guest command against the running `cayo-vm-trusted` (and the hostile profiles, when `cayo-vm-hostile` runs too): it creates guests named `selftest.a`, `selftest_a` and `selftest.c`, checks them and removes them, in about half a minute; host port 18731 must be free. It uses a configuration directory of its own (`CAYO_DIR`, which stands in for `~/.cayo`), so your settings, image layers and guests aren't involved. Before that it runs `test/unit`, which checks the rules that need no Docker (names, hosts, ports, editing an allow-list, the settings and what the environment may give) in well under a second, and [shellcheck](https://www.shellcheck.net) on itself, if installed.
+`test/run` exercises every command in two VMs of its own, `cayo-test-vm-trusted` and `cayo-test-vm-hostile`, with a configuration, dotfiles and exchange directories of its own in a temporary directory. Nothing of yours is involved: not `~/.cayo`, not your VMs or guests, not your dotfiles. (`CAYO_DIR` and `CAYO_VM_PREFIX` are what make that possible.) It needs colima, Docker, the network, and host port 18731 free.
 
-It also watches the wire, since some of what cayo promises can't be seen from inside a guest: that a guest's own DNS lookups send nothing; that no packet of a guest's bound for elsewhere appears on any of the VM's interfaces, TCP or UDP; and that a neighbour on a guest's network which routes its packets at the proxy gets them to the proxy and no further. For those it builds a small image of its own in the VM (`selftest-capture`, Debian with tcpdump, kept for the next run) and runs it for a few seconds with host networking and the right to capture: more than anything cayo itself runs, and only during the test.
+- **The VMs** are small (1 CPU, 1 GB each) and are kept, stopped, between runs. Each run boots them, removes every container, volume and network it finds in them, and rebuilds their images from the checkout, so a run starts from nothing an earlier one left but Docker's build cache. The first run creates them: about three minutes in all, against two for later runs. `test/run clean` deletes them.
+- **Before anything else** it runs `test/unit`, which checks the rules that need no Docker (names, hosts, ports, editing an allow-list, the settings and what the environment may give) in well under a second, and [shellcheck](https://www.shellcheck.net) on itself, if installed.
+- **It watches the wire**, since some of what cayo promises can't be seen from inside a guest: that a guest's own DNS lookups send nothing; that no packet of a guest's bound for elsewhere appears on any of the VM's interfaces, TCP or UDP; and that a neighbour on a guest's network which routes its packets at the proxy gets them to the proxy and no further. For those it builds a small image in the test VM (`selftest-capture`, Debian with tcpdump) and runs it for a few seconds with host networking and the right to capture: more than anything cayo itself runs.
+- **It acts as root in the VMs**, where an escape from a container would land: the only writable mount is the exchange root, and a write to the dotfiles is refused, also after remounting them read-write, because the host enforces it.
 
-And it acts as root in the VMs, where an escape from a container would land: the only writable mount is the exchange root, and a write to a read-only one is refused, also after remounting it read-write, because the host enforces it.
-
-What it doesn't cover, and is checked by hand: the dotfiles mount (its configuration has none; `cayo verify` on a guest of yours checks it), `cayo vm` starting, stopping and deleting a VM, `cayo build`, and the manual items of Verification.
+What it doesn't cover, and is checked by hand: `cayo vm delete`, and the manual items of Verification.
 
 ## Other platforms
 
