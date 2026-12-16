@@ -169,6 +169,7 @@ def read_settings(environ, user_dir):
     settings = {
         "CAYO_DOTFILES": os.path.join(user_dir, "dotfiles"),   # mounted read-only into trusted and public guests
         "CAYO_DOTFILES_MOUNT": "/home/cayo/.dotfiles",         # where guests see it
+        "CAYO_EXCHANGE": os.path.join(HOME, "cayo-exchange"),  # where the exchange directories are
         "CAYO_VM_TRUSTED_MOUNTS": "",                          # more host paths for cayo-vm-trusted, read-only
         "CAYO_VM_TRUSTED_CPUS": "4", "CAYO_VM_TRUSTED_MEMORY": "8",   # each VM's size: CPUs, memory in GiB
         "CAYO_VM_HOSTILE_CPUS": "2", "CAYO_VM_HOSTILE_MEMORY": "2",
@@ -210,6 +211,8 @@ def read_settings(environ, user_dir):
     settings.update(from_env)
     if settings["CAYO_DOTFILES"] and not os.path.isabs(settings["CAYO_DOTFILES"]):
         die(f"CAYO_DOTFILES must be an absolute path, or empty for none: {settings['CAYO_DOTFILES']}")
+    if not os.path.isabs(settings["CAYO_EXCHANGE"]):
+        die(f"CAYO_EXCHANGE must be an absolute path: {settings['CAYO_EXCHANGE']}")
     return settings, set(from_env)
 
 
@@ -274,7 +277,7 @@ def vm_start(vm):
     """The VMs. This is their one definition: what each mounts from the host, read-only unless
     marked :w, and nothing else. Only their sizes are settings. The proxies' configuration is
     copied into them (start_proxy), so no VM mounts it."""
-    exchange_root = os.path.join(HOME, "cayo-exchange", vm)
+    exchange_root = os.path.join(SETTINGS["CAYO_EXCHANGE"], vm)
     kind = "TRUSTED" if vm == VMS["trusted"] else "HOSTILE"
     options = ["--cpus", SETTINGS[f"CAYO_VM_{kind}_CPUS"], "--memory", SETTINGS[f"CAYO_VM_{kind}_MEMORY"],
                "--mount", f"{exchange_root}:w"]
@@ -359,7 +362,7 @@ class Guest:
         self.proxy = f"{self.container}-proxy"
         self.check = f"{self.container}-check"
         self.home_volume = f"{self.container}-home"
-        self.exchange_dir = os.path.join(HOME, "cayo-exchange", self.vm, self.container)
+        self.exchange_dir = os.path.join(SETTINGS["CAYO_EXCHANGE"], self.vm, self.container)
         self.allow_list = os.path.join(USER_DIR, "egress", f"{self.container}.txt")
         os.environ["DOCKER_CONTEXT"] = f"colima-{self.vm}"
         if not vm_running(self.vm):

@@ -134,6 +134,7 @@ class Settings(unittest.TestCase):
         settings, from_env = self.read()
         self.assertEqual(settings["CAYO_DOTFILES"], os.path.join(self.user_dir, "dotfiles"))
         self.assertEqual(settings["CAYO_VM_TRUSTED_MEMORY"], "8")
+        self.assertEqual(settings["CAYO_EXCHANGE"], os.path.join(os.environ["HOME"], "cayo-exchange"))
         self.assertEqual(settings["CAYO_NO_PROXY"], "")
         self.assertEqual(from_env, set())
 
@@ -180,6 +181,14 @@ class Settings(unittest.TestCase):
         self.config("CAYO_DOTFILES=relative/path\n")
         with self.assertRaises(cayo.Refused):
             self.read()
+
+    def test_the_exchange_directories_can_be_elsewhere_by_an_absolute_path(self):
+        self.config("CAYO_EXCHANGE=/somewhere/else\n")
+        self.assertEqual(self.read()[0]["CAYO_EXCHANGE"], "/somewhere/else")
+        for text in ("CAYO_EXCHANGE=relative\n", "CAYO_EXCHANGE=\n"):
+            self.config(text)
+            with self.assertRaises(cayo.Refused, msg=text):
+                self.read()
 
     def test_a_config_file_that_fails_is_refused(self):
         for text in ("exit 3\n", 'CAYO_VM_TRUSTED_MOUNTS="$NOT_SET/x"\n', "CAYO_VM_TRUSTED_CPUS=$(false)\n"):
