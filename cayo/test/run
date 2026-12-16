@@ -264,6 +264,27 @@ echo "$seen" | grep -q "IP $guest_ip\."; refuses "nothing a guest sends past its
 echo "$seen" | grep -q '> 1\.1\.1\.9\.'; check "a neighbour's packets, routed at the proxy, do reach it" [ $? -eq 0 ]
 echo "$seen" | grep -Eq " ($way_out|docker0) .*> 1\.1\.1\.9\."; refuses "and the proxy passes none of them on" [ $? -eq 0 ]
 
+# ---- what the VMs see of the host --------------------------------------------------------------
+# Each VM mounts its exchange root, writable, and whatever else it was started with, read-only:
+# the dotfiles, for one. Read-only must hold against root in the VM, where an escape from a
+# container would land: the host enforces it. (If it ever didn't, this would leave an empty
+# .cayo-selftest in that directory on the host, which is removed.)
+vm_sh() { colima ssh -p "$1" -- sh -c "$2" </dev/null; }
+mounts=$(vm_sh cayo-vm-trusted mount | awk '$5 == "virtiofs" { print $3, $6 }')
+is "the trusted VM's only writable mount is its exchange root" \
+  "$(echo "$mounts" | awk '$2 ~ /^\(rw/ { print $1 }')" "$HOME/cayo-exchange/cayo-vm-trusted"
+read_only=$(echo "$mounts" | awk '$2 ~ /^\(ro/ { print $1 }')
+[ -n "$read_only" ] || echo "skip  read-only mounts (the trusted VM has none: no dotfiles)"
+for path in $read_only; do
+  refuses "root in the VM can't write to $path" vm_sh cayo-vm-trusted "sudo touch '$path/.cayo-selftest'"
+  # Root can flip the VM's own flag for the mount to read-write; the host still refuses the write.
+  # The flag is put back: it is what the first check of this section reads.
+  refuses "nor after remounting it read-write" vm_sh cayo-vm-trusted \
+    "sudo mount -o remount,rw '$path'; sudo touch '$path/.cayo-selftest'"
+  vm_sh cayo-vm-trusted "sudo mount -o remount,ro '$path'"
+  rm -f "$path/.cayo-selftest"
+done
+
 # ---- a missing image -------------------------------------------------------------------------
 if in_vm image inspect cayo-image-public >/dev/null 2>&1; then
   echo "skip  new without its image (an image cayo-image-public exists)"
@@ -347,6 +368,8 @@ if in_vm info >/dev/null 2>&1; then
   check "hostile-sample: new" "$cayo" new hostile-sample selftest.c
   refuses "hostile-sample: has no ports to forward" "$cayo" port hostile-sample selftest.c "$port"
   is "hostile-sample: and no forwarder is left" "$(names -a --filter label=cayo.guest=cayo-guest-selftest.c --filter label=cayo.role=port)" ""
+  is "the hostile VM mounts its exchange root and nothing else" \
+    "$(vm_sh cayo-vm-hostile mount | awk '$5 == "virtiofs" { print $3 }')" "$HOME/cayo-exchange/cayo-vm-hostile"
   check "hostile-sample: verify passes" "$cayo" verify hostile-sample selftest.c
 else
   echo "skip  hostile profiles (VM $vm isn't running: cayo vm start hostile)"
