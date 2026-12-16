@@ -43,12 +43,14 @@ USAGE = """\
   cayo vm start|stop|delete <vm>              create or start a VM (trusted, hostile) with its
                                               mounts; stop it; delete it with all its data
 """
-VMS = {"trusted": "cayo-vm-trusted", "hostile": "cayo-vm-hostile"}   # as colima and Docker know them
+# The two VMs, by what `cayo vm` calls them, with their names as colima and Docker know them. The
+# names begin with CAYO_VM_PREFIX when the environment gives one: the tests run in VMs of their own.
+VMS = {"trusted": "cayo-vm-trusted", "hostile": "cayo-vm-hostile"}
 PROFILES = {   # profile: (the VM its guests run in, how they reach the network)
-    "trusted": ("cayo-vm-trusted", "allowlist"),
-    "public": ("cayo-vm-trusted", "allowlist"),
-    "hostile-web": ("cayo-vm-hostile", "public"),
-    "hostile-sample": ("cayo-vm-hostile", "none"),
+    "trusted": ("trusted", "allowlist"),
+    "public": ("trusted", "allowlist"),
+    "hostile-web": ("hostile", "public"),
+    "hostile-sample": ("hostile", "none"),
 }
 SIDECAR_IMAGE = "cayo-image-sidecar"
 HOST_ADDRESS = "192.168.5.2"   # the host, as containers in colima's VMs reach it
@@ -273,20 +275,19 @@ def vm_running(vm):
     return ok(*docker(vm, "version"))
 
 
-def vm_start(vm):
+def vm_start(kind):
     """The VMs. This is their one definition: what each mounts from the host, read-only unless
     marked :w, and nothing else. Only their sizes are settings. The proxies' configuration is
     copied into them (start_proxy), so no VM mounts it."""
+    vm = VMS[kind]
     exchange_root = os.path.join(SETTINGS["CAYO_EXCHANGE"], vm)
-    kind = "TRUSTED" if vm == VMS["trusted"] else "HOSTILE"
-    options = ["--cpus", SETTINGS[f"CAYO_VM_{kind}_CPUS"], "--memory", SETTINGS[f"CAYO_VM_{kind}_MEMORY"],
-               "--mount", f"{exchange_root}:w"]
-    if vm == VMS["trusted"]:
+    options = ["--cpus", SETTINGS[f"CAYO_VM_{kind.upper()}_CPUS"],
+               "--memory", SETTINGS[f"CAYO_VM_{kind.upper()}_MEMORY"], "--mount", f"{exchange_root}:w"]
+    if kind == "trusted":
         for path in filter(None, [dotfiles_path()] + SETTINGS["CAYO_VM_TRUSTED_MOUNTS"].split()):
             options += ["--mount", path]
     if vm_running(vm):
-        short = vm[len("cayo-vm-"):]
-        say(f"{vm} is running; to change its mounts or size: cayo vm stop {short}, then start it again")
+        say(f"{vm} is running; to change its mounts or size: cayo vm stop {kind}, then start it again")
     else:
         os.makedirs(exchange_root, exist_ok=True)
         # --activate=false: the machine's default Docker context stays what it was.
@@ -325,7 +326,7 @@ def vm_command(arguments):
         die(f"unknown VM {short} (VMs: trusted, hostile)")
     vm = VMS[short]
     if action == "start":
-        vm_start(vm)
+        vm_start(short)
     elif action == "stop":
         sys.exit(show("colima", "stop", "--profile", vm))
     elif action == "delete":
@@ -357,7 +358,8 @@ class Guest:
         if profile not in PROFILES:
             die(f"unknown profile {profile} (profiles: trusted, public, hostile-web, hostile-sample)")
         self.profile, self.name = profile, name
-        self.vm, self.egress = PROFILES[profile]
+        kind, self.egress = PROFILES[profile]
+        self.vm = VMS[kind]
         self.container = f"cayo-guest-{name}"
         self.proxy = f"{self.container}-proxy"
         self.check = f"{self.container}-check"
@@ -366,7 +368,7 @@ class Guest:
         self.allow_list = os.path.join(USER_DIR, "egress", f"{self.container}.txt")
         os.environ["DOCKER_CONTEXT"] = f"colima-{self.vm}"
         if not vm_running(self.vm):
-            die(f"VM {self.vm} isn't running; start it with: cayo vm start {self.vm[len('cayo-vm-'):]}")
+            die(f"VM {self.vm} isn't running; start it with: cayo vm start {kind}")
         # The rule for a new name. A guest made under an earlier, looser one can still be worked
         # on and removed, and brought back by `cayo new` while its home volume is there.
         if command == "new" and not ok("docker", "volume", "inspect", self.home_volume) \
@@ -1055,6 +1057,11 @@ def main(arguments):
     # would override that silently, and send every guest command to whatever daemon it names.
     os.environ.pop("DOCKER_HOST", None)
     USER_DIR = os.environ.get("CAYO_DIR") or os.path.join(HOME, ".cayo")   # CAYO_DIR: as test/run uses
+    prefix = os.environ.get("CAYO_VM_PREFIX")
+    if prefix:
+        if re.fullmatch(r"[a-z0-9]([a-z0-9-]*[a-z0-9])?-", prefix) is None:
+            die(f"CAYO_VM_PREFIX is lower-case letters, digits and '-', and ends in '-': {prefix}")
+        VMS.update({kind: prefix + kind for kind in VMS})
     SETTINGS, FROM_ENV = read_settings(os.environ, USER_DIR)
 
     if command == "vm":
