@@ -228,7 +228,7 @@ in_vm rm -f selftest-dns >/dev/null
 # DNS on all the VM's interfaces (host networking and the right to capture: only here, only now),
 # while a guest looks up one name and its proxy another. The proxy's must be seen, or the capture
 # proves nothing; the guest's must not.
-printf 'FROM debian:stable-slim\nRUN apt-get update && apt-get install -y --no-install-recommends tcpdump && rm -rf /var/lib/apt/lists/*\n' \
+printf 'FROM debian:stable-slim\nRUN apt-get update && apt-get install -y --no-install-recommends tcpdump iproute2 && rm -rf /var/lib/apt/lists/*\n' \
   | in_vm build -q -t selftest-capture - >/dev/null
 in_vm run -d --name selftest-capture --network host --cap-add NET_RAW --cap-add NET_ADMIN \
   selftest-capture tcpdump -lni any port 53 >/dev/null
@@ -240,20 +240,29 @@ seen=$(in_vm logs selftest-capture 2>&1); in_vm rm -f selftest-capture >/dev/nul
 echo "$seen" | grep -q "selftest-$$-proxy"; check "DNS: the capture sees a lookup that does leave (the proxy's)" [ $? -eq 0 ]
 echo "$seen" | grep -q "selftest-$$-guest"; refuses "DNS: a guest's own lookup sends nothing out of the VM" [ $? -eq 0 ]
 
-# ---- nothing of a guest's leaves the VM --------------------------------------------------------
+# ---- nothing of a guest's leaves the VM, and its sidecars are no routers -------------------------
 # The same capture, now of every packet that comes from the guest's network and is bound for
 # somewhere else. A guest has no route for such a packet, so none may appear at all, whatever the
-# protocol: a failed UDP send says nothing to the sender, only the wire shows it.
+# protocol: a failed UDP send says nothing to the sender, only the wire shows it. Then a neighbour
+# with the rights a careless dev service could have routes its packets through the proxy, which
+# sits on a network with a way out: they must reach the proxy, on the guest's bridge (or the test
+# proves nothing), and go no further.
 subnet=$(in_vm network inspect "$a" -f '{{range .IPAM.Config}}{{.Subnet}}{{end}}')
 guest_ip=$(in_vm inspect -f '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' "$a")
+proxy_ip=$(in_vm inspect -f "{{(index .NetworkSettings.Networks \"$a\").IPAddress}}" "$a-proxy")
+way_out=$(in_vm run --rm --network host selftest-capture ip route get 1.1.1.1 | sed -n 's/.* dev \([^ ]*\).*/\1/p')
 in_vm run -d --name selftest-capture --network host --cap-add NET_RAW --cap-add NET_ADMIN \
   selftest-capture tcpdump -lni any "ip and src net $subnet and not dst net $subnet" >/dev/null
 sleep 2
 echo 'curl -q -s -m 3 --noproxy "*" https://1.1.1.1; echo x > /dev/udp/1.1.1.1/53; echo x > /dev/udp/192.168.5.2/53' \
   | "$cayo" exec trusted selftest.a bash >/dev/null 2>&1
+in_vm run --rm --network "$a" --cap-add NET_ADMIN selftest-capture bash -c \
+  "ip route add default via $proxy_ip; echo x > /dev/udp/1.1.1.9/53; timeout 3 bash -c 'echo > /dev/tcp/1.1.1.9/443'" >/dev/null 2>&1
 sleep 2
 seen=$(in_vm logs selftest-capture 2>&1); in_vm rm -f selftest-capture >/dev/null
 echo "$seen" | grep -q "IP $guest_ip\."; refuses "nothing a guest sends past its proxy appears on any interface (TCP, UDP)" [ $? -eq 0 ]
+echo "$seen" | grep -q '> 1\.1\.1\.9\.'; check "a neighbour's packets, routed at the proxy, do reach it" [ $? -eq 0 ]
+echo "$seen" | grep -Eq " ($way_out|docker0) .*> 1\.1\.1\.9\."; refuses "and the proxy passes none of them on" [ $? -eq 0 ]
 
 # ---- a missing image -------------------------------------------------------------------------
 if in_vm image inspect cayo-image-public >/dev/null 2>&1; then
