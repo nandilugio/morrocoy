@@ -162,6 +162,7 @@ host                                          colima VM cayo-vm-trusted (trusted
 - A proxy sidecar is on that network and the bridge, and is the guest's only way out. Honouring the proxy variables is voluntary, but a process that ignores them has no route at all.
 - Sidecars pass on only what their program accepts. A container on two networks could also be used as a router by a neighbour that sends packets straight at it; sidecars run with packet forwarding off and without raw sockets, and `cayo verify` checks the first.
 - The proxy never connects to private, loopback or link-local addresses, which keeps the host, other containers and the local network out of reach, including through an allowed name that resolves to a private address.
+- Only the web's ports: plain HTTP to port 80 and HTTPS to port 443. A request to any other port is refused, whatever the host: the proxy would otherwise deliver what a guest wrote to a mail or database port. A project's dev services aren't affected (they are on the guest's network, not behind the proxy), nor are forwarded ports.
 - Two modes: `allowlist` (`trusted`, `public`) allows only listed hostnames; `public` (`hostile-web`) allows any public address. `hostile-sample` has no network.
 - No TLS interception: the proxy sees hostnames, not contents.
 
