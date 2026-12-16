@@ -213,7 +213,9 @@ in_vm create --name selftest-dns cayo-image-sidecar \
 in_vm cp -q "$CAYO_DIR/dns.conf" selftest-dns:/etc/squid/squid.conf
 in_vm cp -q "$CAYO_DIR/egress/default.txt" selftest-dns:/etc/squid/allow.txt
 in_vm start selftest-dns >/dev/null; sleep 4
-ask() { in_vm exec selftest-dns bash -c "exec 3<>/dev/tcp/127.0.0.1/3128; printf 'CONNECT $1:443 HTTP/1.1\r\n\r\n' >&3; head -1 <&3"; sleep 2; }
+# (No more than 4 s for an answer: for a host on the list Squid waits on the resolver, which here
+# never answers.)
+ask() { in_vm exec selftest-dns timeout 4 bash -c "exec 3<>/dev/tcp/127.0.0.1/3128; printf 'CONNECT $1:443 HTTP/1.1\r\n\r\n' >&3; head -1 <&3"; sleep 2; }
 ask secret.off-the-list.example | grep -q ' 403 '; check "egress: the proxy refuses a host off the list" [ $? -eq 0 ]
 refuses "egress: and asks no DNS for it" in_vm exec selftest-dns grep -aq secret /tmp/queries
 ask example.org >/dev/null
