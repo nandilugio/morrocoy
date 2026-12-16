@@ -38,7 +38,7 @@ echo example.org > "$CAYO_DIR/egress/default.txt"
 echo 'echo "$CAYO_PROFILE $CAYO_NAME $CAYO_INIT_WORD" > "$HOME/init-ran"' > "$CAYO_DIR/guest-init"
 echo 'CAYO_INIT_WORD=from-config; CAYO_NO_PROXY=from-config' > "$CAYO_DIR/config"   # the environment wins
 remove_guests() {
-  docker --context colima-cayo-vm-trusted rm -f selftest-svc selftest-dns >/dev/null 2>&1
+  docker --context colima-cayo-vm-trusted rm -f selftest-svc selftest-dns selftest-capture >/dev/null 2>&1
   for g in "trusted selftest.a" "trusted selftest_a" "public selftest.c" "trusted selftest.c" \
            "hostile-web selftest.a" "hostile-sample selftest.c"; do
     # shellcheck disable=SC2086 # profile and name
@@ -219,6 +219,24 @@ refuses "egress: and asks no DNS for it" in_vm exec selftest-dns grep -aq secret
 ask example.org >/dev/null
 check "egress: while it does look up a host on the list" in_vm exec selftest-dns grep -aq example /tmp/queries
 in_vm rm -f selftest-dns >/dev/null
+
+# ---- a guest's own lookups leave nothing --------------------------------------------------------
+# Docker's resolver answers a guest for the names on its network only. That is Docker's doing, and
+# has not been the same in every version: so it is watched. A container of the test's own captures
+# DNS on all the VM's interfaces (host networking and the right to capture: only here, only now),
+# while a guest looks up one name and its proxy another. The proxy's must be seen, or the capture
+# proves nothing; the guest's must not.
+printf 'FROM debian:stable-slim\nRUN apt-get update && apt-get install -y --no-install-recommends tcpdump && rm -rf /var/lib/apt/lists/*\n' \
+  | in_vm build -q -t selftest-capture - >/dev/null
+in_vm run -d --name selftest-capture --network host --cap-add NET_RAW --cap-add NET_ADMIN \
+  selftest-capture tcpdump -lni any port 53 >/dev/null
+sleep 2
+in_vm exec "$a" getent hosts "selftest-$$-guest.example.com" >/dev/null
+in_vm exec "$a-proxy" getent hosts "selftest-$$-proxy.example.com" >/dev/null
+sleep 2
+seen=$(in_vm logs selftest-capture 2>&1); in_vm rm -f selftest-capture >/dev/null
+echo "$seen" | grep -q "selftest-$$-proxy"; check "DNS: the capture sees a lookup that does leave (the proxy's)" [ $? -eq 0 ]
+echo "$seen" | grep -q "selftest-$$-guest"; refuses "DNS: a guest's own lookup sends nothing out of the VM" [ $? -eq 0 ]
 
 # ---- a missing image -------------------------------------------------------------------------
 if in_vm image inspect cayo-image-public >/dev/null 2>&1; then

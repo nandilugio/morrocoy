@@ -158,7 +158,7 @@ host                                          colima VM cayo-vm-trusted (trusted
 
 **The network denies, the proxy allows.**
 
-- The guest is on an `--internal` Docker network, which has no route out: non-HTTP TCP, UDP and external DNS have nowhere to go. The guest resolves only local names, so its own lookups go nowhere (checked: a guest's lookup of a unique name produced no packet on any of the VM's interfaces). The proxy resolves the rest, and in `allowlist` mode only names on the list: a host off it is refused before Squid looks it up, since a lookup of `<secret>.attacker.example` would itself carry data out (the test suite checks that no query leaves the proxy for such a host).
+- The guest is on an `--internal` Docker network, which has no route out: non-HTTP TCP, UDP and external DNS have nowhere to go. The guest resolves only local names, so its own lookups go nowhere. That is Docker's doing and has not been the same in every version, so the test suite watches it: it captures DNS on all the VM's interfaces while a guest looks up a name, and nothing may be sent. The proxy resolves the rest, and in `allowlist` mode only names on the list: a host off it is refused before Squid looks it up, since a lookup of `<secret>.attacker.example` would itself carry data out (the test suite checks that no query leaves the proxy for such a host).
 - A proxy sidecar is on that network and the bridge, and is the guest's only way out. Honouring the proxy variables is voluntary, but a process that ignores them has no route at all.
 - Sidecars pass on only what their program accepts. A container on two networks could also be used as a router by a neighbour that sends packets straight at it; sidecars run with packet forwarding off and without raw sockets, and `cayo verify` checks the first.
 - The proxy never connects to private, loopback or link-local addresses, which keeps the host, other containers and the local network out of reach, including through an allowed name that resolves to a private address.
@@ -289,6 +289,8 @@ The test suite runs them for every profile across both VMs, and checks that they
 ## Tests
 
 `test/run` exercises every guest command against the running `cayo-vm-trusted` (and the hostile profiles, when `cayo-vm-hostile` runs too): it creates guests named `selftest.a`, `selftest_a` and `selftest.c`, checks them and removes them, in about half a minute; host port 18731 must be free. It uses a configuration directory of its own (`CAYO_DIR`, which stands in for `~/.cayo`), so your settings, image layers and guests aren't involved. Before that it runs `test/unit`, which checks the rules that need no Docker (names, hosts, ports, editing an allow-list, the settings and what the environment may give) in well under a second, and [shellcheck](https://www.shellcheck.net) on itself, if installed.
+
+For that DNS capture it builds a small image of its own in the VM (`selftest-capture`, Debian with tcpdump, kept for the next run) and runs it for a few seconds with host networking and the right to capture: more than anything cayo itself runs, and only during the test.
 
 What it doesn't cover, and is checked by hand: the dotfiles mount (its configuration has none; `cayo verify` on a guest of yours checks it), `cayo vm` starting, stopping and deleting a VM, `cayo build`, and the manual items of Verification.
 
