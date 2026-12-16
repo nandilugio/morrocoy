@@ -287,7 +287,7 @@ The test suite runs them for every profile across both VMs, and checks that they
 
 ## Tests
 
-`test/run` exercises every guest command against the running `cayo-vm-trusted` (and the hostile profiles, when `cayo-vm-hostile` runs too): it creates guests named `selftest.a`, `selftest_a` and `selftest.c`, checks them and removes them, in about half a minute; host port 18731 must be free. It uses a configuration directory of its own (`CAYO_DIR`, which stands in for `~/.cayo`), so your settings, image layers and guests aren't involved. It runs [shellcheck](https://www.shellcheck.net) on itself first, if installed.
+`test/run` exercises every guest command against the running `cayo-vm-trusted` (and the hostile profiles, when `cayo-vm-hostile` runs too): it creates guests named `selftest.a`, `selftest_a` and `selftest.c`, checks them and removes them, in about half a minute; host port 18731 must be free. It uses a configuration directory of its own (`CAYO_DIR`, which stands in for `~/.cayo`), so your settings, image layers and guests aren't involved. Before that it runs `test/unit`, which checks the rules that need no Docker (names, hosts, ports, editing an allow-list, the settings and what the environment may give) in well under a second, and [shellcheck](https://www.shellcheck.net) on itself, if installed.
 
 What it doesn't cover, and is checked by hand: the dotfiles mount (its configuration has none; `cayo verify` on a guest of yours checks it), `cayo vm` starting, stopping and deleting a VM, `cayo build`, and the manual items of Verification.
 

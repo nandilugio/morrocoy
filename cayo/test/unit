@@ -1,0 +1,209 @@
+#!/usr/bin/env python3
+"""test/unit: cayo's rules that need no Docker (names, hosts, ports, allow-lists, settings), in
+well under a second. test/run runs it first; the rest of cayo is tested there, against real VMs."""
+import importlib.machinery
+import importlib.util
+import os
+import sys
+import tempfile
+import unittest
+
+sys.dont_write_bytecode = True   # no __pycache__ next to bin/cayo
+path = os.path.join(os.path.dirname(os.path.dirname(os.path.realpath(__file__))), "bin", "cayo")
+loader = importlib.machinery.SourceFileLoader("cayo", path)
+cayo = importlib.util.module_from_spec(importlib.util.spec_from_loader("cayo", loader))
+loader.exec_module(cayo)
+
+
+class Names(unittest.TestCase):
+    def test_a_new_name_is_lower_case_with_single_separators(self):
+        for name in ("shop", "shop.app", "shop_app", "a1.b2_c3", "9lives", "x" * 40):
+            self.assertTrue(cayo.is_new_guest_name(name), name)
+        for name in ("", "Shop", "shop-app", "a..b", "a._b", "shop.", "_shop", ".shop", "x" * 41,
+                     "shop\n", "shop\nrm", "sh op", "shöp"):
+            self.assertFalse(cayo.is_new_guest_name(name), repr(name))
+
+    def test_a_guest_made_under_the_earlier_rule_is_still_a_name(self):
+        for name in ("Shop", "a..b", "shop_", "x" * 60):
+            self.assertTrue(cayo.is_guest_name(name), name)
+        for name in ("", "-shop", "shop-app", ".shop", "shop\nx", "shop\n", "a b", "a/b"):
+            self.assertFalse(cayo.is_guest_name(name), repr(name))
+
+
+class Hosts(unittest.TestCase):
+    def test_a_hostname_or_a_dot_domain(self):
+        for host in ("example.org", "api.example.org", ".example.org", "a-b.example.org", "EXAMPLE.org"):
+            self.assertTrue(cayo.is_hostname(host), host)
+        for host in ("", "example", ".", "..org", "a b.org", "-a.org", "a-.org", "example.org.",
+                     "http://example.org", "example.org/x", "example.org:443", "*.example.org",
+                     "example.org\n.com", "example.org\n", "1.2.3.4/8"):
+            self.assertFalse(cayo.is_hostname(host), repr(host))
+
+
+class Ports(unittest.TestCase):
+    def test_a_port_or_a_pair(self):
+        self.assertEqual(cayo.parse_port("8000"), ("8000", "8000"))
+        self.assertEqual(cayo.parse_port("18000:5173"), ("18000", "5173"))
+        for spec in ("", "web", "08000", "8000:", ":8000", "8000:080", "80 00", "8000\n", "-1", "8000:1:2"):
+            self.assertIsNone(cayo.parse_port(spec), repr(spec))
+
+
+class Lists(unittest.TestCase):
+    def test_adding_puts_each_host_on_a_line_of_its_own_in_lower_case(self):
+        self.assertEqual(cayo.list_with("a.example\n", ["B.example"]), "a.example\nb.example\n")
+        self.assertEqual(cayo.list_with("", ["a.example"]), "a.example\n")
+
+    def test_adding_to_a_list_without_its_last_newline_does_not_join_lines(self):
+        self.assertEqual(cayo.list_with("a.example", ["b.example"]), "a.example\nb.example\n")
+
+    def test_adding_a_host_that_is_there_changes_nothing_whatever_its_case(self):
+        text = "# mine\nA.example\n"
+        self.assertEqual(cayo.list_with(text, ["a.example", "a.EXAMPLE"]), text)
+
+    def test_adding_twice_in_one_go_adds_once(self):
+        self.assertEqual(cayo.list_with("", ["a.example", "A.example"]), "a.example\n")
+
+    def test_removing_takes_the_lines_that_are_the_host_whatever_their_case(self):
+        text = "# keep a.example in mind\na.example\nb.example\nA.Example\n"
+        self.assertEqual(cayo.list_without(text, ["A.EXAMPLE"]), "# keep a.example in mind\nb.example\n")
+
+    def test_removing_does_not_take_a_host_that_only_contains_the_name(self):
+        text = "api.a.example\na.example.org\n"
+        self.assertEqual(cayo.list_without(text, ["a.example"]), text)
+
+    def test_only_a_newline_ends_a_line(self):
+        # str.splitlines would cut at these too, and make a host of a comment's tail.
+        for separator in ("\u2028", "\u2029", "\x0c", "\x0b", "\x85", "\r"):
+            text = f"# a{separator}evil.example\nx.example\n"
+            self.assertEqual(cayo.list_without(text, ["x.example"]), f"# a{separator}evil.example\n")
+            self.assertEqual(cayo.list_with(text, ["x.example"]), text)
+
+    def test_a_list_is_read_and_written_as_it_is_in_the_file(self):
+        # Python's own reading would turn the carriage return into a newline: a line Squid never saw.
+        text = "# a\revil.example\nx.example\r\ny.example\n"
+        with tempfile.TemporaryDirectory() as directory:
+            path = os.path.join(directory, "list.txt")
+            cayo.write_list(path, text)
+            self.assertEqual(cayo.read_list(path), text)
+            with open(path, "rb") as file:
+                self.assertEqual(file.read(), text.encode())
+        self.assertEqual(cayo.list_without(text, ["y.example"]), "# a\revil.example\nx.example\r\n")
+
+    def test_a_list_saved_with_crlf_is_compared_as_squid_reads_it(self):
+        text = "x.example\r\n  y.example \r\n"
+        self.assertEqual(cayo.list_with(text, ["x.example", "Y.example"]), text)
+        self.assertEqual(cayo.list_without(text, ["x.example"]), "  y.example \r\n")
+
+    def test_removing_takes_an_entry_that_allow_would_not_have_written(self):
+        text = "localhost\nunder_score.example\nx.example\n"
+        self.assertEqual(cayo.list_without(text, ["localhost", "under_score.example"]), "x.example\n")
+
+    def test_removing_the_last_host_leaves_an_empty_list(self):
+        self.assertEqual(cayo.list_without("a.example\n", ["a.example"]), "")
+
+
+class Denied(unittest.TestCase):
+    def test_hosts_refused_are_counted_most_frequent_first(self):
+        log = "\n".join([
+            "1 0 10.0.0.2 TCP_DENIED/403 3900 CONNECT b.example:443 - HIER_NONE/- text/html",
+            "2 0 10.0.0.2 TCP_TUNNEL/200 3900 CONNECT ok.example:443 - HIER_DIRECT/1.2.3.4 -",
+            "3 0 10.0.0.2 TCP_DENIED/403 3900 GET http://a.example/path?q - HIER_NONE/- text/html",
+            "4 0 10.0.0.2 TCP_DENIED/403 3900 CONNECT b.example:443 - HIER_NONE/- text/html",
+            "5 0 10.0.0.2 TCP_DENIED/403 3900 GET http://c.example:8080/ - HIER_NONE/- text/html",
+            "a short line",
+            "",
+        ])
+        self.assertEqual(cayo.denied_in(log), [(2, "b.example"), (1, "a.example"), (1, "c.example")])
+
+
+class Settings(unittest.TestCase):
+    def setUp(self):
+        self.directory = tempfile.TemporaryDirectory()
+        self.addCleanup(self.directory.cleanup)
+        self.user_dir = self.directory.name
+
+    def config(self, text):
+        with open(os.path.join(self.user_dir, "config"), "w") as file:
+            file.write(text)
+
+    def read(self, **environ):
+        return cayo.read_settings({"PATH": os.environ["PATH"], "HOME": os.environ["HOME"], **environ},
+                                  self.user_dir)
+
+    def test_the_defaults_without_a_config_file(self):
+        settings, from_env = self.read()
+        self.assertEqual(settings["CAYO_DOTFILES"], os.path.join(self.user_dir, "dotfiles"))
+        self.assertEqual(settings["CAYO_VM_TRUSTED_MEMORY"], "8")
+        self.assertEqual(settings["CAYO_NO_PROXY"], "")
+        self.assertEqual(from_env, set())
+
+    def test_the_config_file_is_a_shell_file(self):
+        self.config('CAYO_VM_TRUSTED_CPUS=6\nCAYO_DOTFILES=~/dots\nCAYO_INIT_WORD=$(echo "two words")\n')
+        settings, _ = self.read()
+        self.assertEqual(settings["CAYO_VM_TRUSTED_CPUS"], "6")
+        self.assertEqual(settings["CAYO_DOTFILES"], os.path.join(os.environ["HOME"], "dots"))
+        self.assertEqual(settings["CAYO_INIT_WORD"], "two words")
+        self.assertEqual(settings["CAYO_VM_HOSTILE_CPUS"], "2")
+
+    def test_the_environment_wins_for_the_settings_it_may_give(self):
+        self.config("CAYO_NO_PROXY=from-config\nCAYO_INIT_WORD=from-config\nCAYO_INIT_OTHER=kept\n")
+        settings, from_env = self.read(CAYO_NO_PROXY="from-env", CAYO_INIT_WORD="from-env")
+        self.assertEqual(settings["CAYO_NO_PROXY"], "from-env")
+        self.assertEqual(settings["CAYO_INIT_WORD"], "from-env")
+        self.assertEqual(settings["CAYO_INIT_OTHER"], "kept")
+        self.assertEqual(from_env, {"CAYO_NO_PROXY", "CAYO_INIT_WORD"})
+
+    def test_an_empty_value_from_the_environment_still_wins(self):
+        self.config("CAYO_NO_PROXY=from-config\n")
+        self.assertEqual(self.read(CAYO_NO_PROXY="")[0]["CAYO_NO_PROXY"], "")
+
+    def test_the_environment_does_not_give_the_other_settings(self):
+        settings, from_env = self.read(CAYO_VM_TRUSTED_CPUS="64", CAYO_DOTFILES="/elsewhere")
+        self.assertEqual(settings["CAYO_VM_TRUSTED_CPUS"], "4")
+        self.assertEqual(settings["CAYO_DOTFILES"], os.path.join(self.user_dir, "dotfiles"))
+        self.assertEqual(from_env, set())
+
+    def test_a_line_of_another_variable_does_not_pass_for_a_setting(self):
+        self.config("CAYO_NO_PROXY=from-config\n")
+        settings, from_env = self.read(NOTES="todo\nCAYO_NO_PROXY=\nCAYO_INIT_FAKE=x")
+        self.assertEqual(settings["CAYO_NO_PROXY"], "from-config")
+        self.assertNotIn("CAYO_INIT_FAKE", settings)
+        self.assertEqual(from_env, set())
+
+    def test_a_value_keeps_its_spaces_and_lines(self):
+        self.config("CAYO_INIT_NOTE='one  two\nthree'\n")
+        self.assertEqual(self.read()[0]["CAYO_INIT_NOTE"], "one  two\nthree")
+
+    def test_an_empty_dotfiles_setting_means_none_and_a_relative_one_is_refused(self):
+        self.config("CAYO_DOTFILES=\n")
+        self.assertEqual(self.read()[0]["CAYO_DOTFILES"], "")
+        self.config("CAYO_DOTFILES=relative/path\n")
+        with self.assertRaises(cayo.Refused):
+            self.read()
+
+    def test_a_config_file_that_fails_is_refused(self):
+        for text in ("exit 3\n", 'CAYO_VM_TRUSTED_MOUNTS="$NOT_SET/x"\n', "CAYO_VM_TRUSTED_CPUS=$(false)\n"):
+            self.config(text)
+            with self.assertRaises(cayo.Refused, msg=text):
+                self.read()
+
+    def test_a_config_file_that_changes_how_the_shell_splits_words_is_still_read(self):
+        self.config("IFS=:\nCAYO_VM_TRUSTED_CPUS=6\nCAYO_DOTFILES=\n")
+        settings, _ = self.read()
+        self.assertEqual(settings["CAYO_VM_TRUSTED_CPUS"], "6")
+        self.assertEqual(settings["CAYO_DOTFILES"], "")
+
+    def test_a_config_file_that_exits_early_is_refused_even_with_status_0(self):
+        self.config("CAYO_DOTFILES=relative\nexit 0\n")
+        with self.assertRaises(cayo.Refused):
+            self.read()
+
+    def test_what_the_config_file_prints_does_not_reach_the_settings(self):
+        self.config("echo loading\nCAYO_DOTFILES=\nCAYO_VM_TRUSTED_CPUS=6\n")
+        settings, _ = self.read()
+        self.assertEqual(settings["CAYO_DOTFILES"], "")
+        self.assertEqual(settings["CAYO_VM_TRUSTED_CPUS"], "6")
+
+
+if __name__ == "__main__":
+    unittest.main()
