@@ -39,7 +39,7 @@ What cayo doesn't do: decide which credentials a guest may hold (keep write cred
 
 ## Install
 
-Requirements: macOS with [colima](https://github.com/abiosoft/colima) and the Docker CLI (`brew install colima docker`; `docker-compose`, as a CLI plugin, for dev services).
+Requirements: macOS with [colima](https://github.com/abiosoft/colima) and the Docker CLI (`brew install colima docker`; `docker-compose`, as a CLI plugin, for dev services), and Python 3.9 or later, which macOS has.
 
 ```sh
 git clone https://github.com/nandilugio/morrocoy ~/.local/share/morrocoy
@@ -287,13 +287,13 @@ The test suite runs them for every profile across both VMs, and checks that they
 
 ## Tests
 
-`test/run` exercises every guest command against the running `cayo-vm-trusted` (and the hostile profiles, when `cayo-vm-hostile` runs too): it creates guests named `selftest.a`, `selftest_a` and `selftest.c`, checks them and removes them, in about half a minute; host port 18731 must be free. It uses a configuration directory of its own (`CAYO_DIR`, which stands in for `~/.cayo`), so your settings, image layers and guests aren't involved. It runs [shellcheck](https://www.shellcheck.net) first, if installed.
+`test/run` exercises every guest command against the running `cayo-vm-trusted` (and the hostile profiles, when `cayo-vm-hostile` runs too): it creates guests named `selftest.a`, `selftest_a` and `selftest.c`, checks them and removes them, in about half a minute; host port 18731 must be free. It uses a configuration directory of its own (`CAYO_DIR`, which stands in for `~/.cayo`), so your settings, image layers and guests aren't involved. It runs [shellcheck](https://www.shellcheck.net) on itself first, if installed.
 
 What it doesn't cover, and is checked by hand: the dotfiles mount (its configuration has none; `cayo verify` on a guest of yours checks it), `cayo vm` starting, stopping and deleting a VM, `cayo build`, and the manual items of Verification.
 
 ## Other platforms
 
-On a Linux host, colima runs its VMs with QEMU, which should keep this shape **(verify)**. The script is POSIX `sh` (the test suite passes with it run by dash) plus three things macOS and GNU both have: `readlink -f`, `sleep` with a fraction, and `sed -E`. Without a VM, containers share the host's kernel and a container escape is a host compromise; cayo doesn't support that.
+On a Linux host, colima runs its VMs with QEMU, which should keep this shape **(verify)**. cayo itself is one Python file that uses the standard library only (Python 3.9 or later); `~/.cayo/config` stays a shell file, which `sh` evaluates for it. Without a VM, containers share the host's kernel and a container escape is a host compromise; cayo doesn't support that.
 
 ## License
 

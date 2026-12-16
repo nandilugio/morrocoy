@@ -3,8 +3,8 @@
 # It creates guests named selftest.a and selftest_a (names one pattern would confuse) and
 # selftest.c, checks each command on them, and removes them. It uses a configuration directory of
 # its own (CAYO_DIR), so your ~/.cayo, your image layers and your guests are not involved; host
-# port 18731 must be free. It needs the network: its allow-list holds example.org. Runs shellcheck
-# first, if installed.
+# port 18731 must be free. It needs the network: its allow-list holds example.org. It runs
+# shellcheck on itself first, if installed.
 set -u
 root=$(cd "$(dirname "$0")/.." && pwd)
 cayo="$root/bin/cayo"
@@ -24,7 +24,7 @@ names() { in_vm ps "$@" --format '{{.Names}}' | sort | tr '\n' ' '; }
 connect() { echo "curl -s -m 15 -o /dev/null -w '%{http_connect}' $2" | "$cayo" exec "$1" "$3" sh; }
 
 if command -v shellcheck >/dev/null; then
-  check "shellcheck" shellcheck "$cayo" "$0"
+  check "shellcheck (this script)" shellcheck "$0"
 else
   echo "skip  shellcheck (not installed)"
 fi
@@ -113,6 +113,9 @@ is "allow: the other guest's list is its own" "$(connect trusted https://example
 check "disallow: takes a host off, whatever its case" "$cayo" disallow trusted selftest.a Example.COM
 is "disallow: the proxy refuses it again" "$(connect trusted https://example.com selftest.a)" 403
 is "disallow: the rest of the list stays" "$(connect trusted https://example.org selftest.a)" 200
+echo >> "$CAYO_DIR/egress/$a.txt"   # a blank line, which an empty argument must not pass for
+refuses "disallow: refuses an empty host" "$cayo" disallow trusted selftest.a ''
+is "disallow: and the list keeps its blank line" "$(grep -c '^$' "$CAYO_DIR/egress/$a.txt")" 1
 refuses "disallow: refuses a host that isn't on the list" "$cayo" disallow trusted selftest.a example.com
 
 # ---- port, exec ------------------------------------------------------------------------------

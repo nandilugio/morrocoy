@@ -1,589 +1,866 @@
-#!/bin/sh
-# cayo: isolated environments for AI agents and other untrusted work (README.md).
-#   cayo ls                                     the VMs, and the guests in each, with their state
-#                                               and forwarded ports
-#   cayo new    <profile> <name>                create the guest <name>, of that profile
-#   cayo rm     <profile> <name>                remove it, after asking: its network, sidecars,
-#                                               home volume and allow-list
-#   cayo recreate <profile> <name>              recreate it from the current images, keeping its
-#                                               home volume and forwarded ports
-#   cayo reinit <profile> <name>                run ~/.cayo/guest-init in it again
-#   cayo stop   <profile> <name>                stop it, with its sidecars; start brings it back
-#   cayo start  <profile> <name>
-#   cayo exec   <profile> <name> [cmd...]       run a command in it (default: a login shell)
-#   cayo port   <profile> <name> <port>[:<guest-port>]
-#                                               forward 127.0.0.1:<port> on the host to the guest
-#   cayo unport <profile> <name> <port>         stop forwarding that host port
-#   cayo reload <profile> <name>                reload its proxy, after editing its allow-list
-#   cayo denied <profile> <name>                the hosts its proxy refused, most frequent first
-#   cayo allow  <profile> <name> <host>...      add hosts to its allow-list, and reload
-#   cayo disallow <profile> <name> <host>...    take hosts off it, and reload
-#   cayo verify <profile> <name> [allowed-url]  check it against README.md's checklist
-#   cayo verify                                 check every running guest, in short
-#   cayo build                                  rebuild the guest and sidecar images in each
-#                                               running VM, on an updated base
-#   cayo vm start|stop|delete <vm>              create or start a VM (trusted, hostile) with its
-#                                               mounts; stop it; delete it with all its data
-# Profiles are trust levels: trusted, public, hostile-web, hostile-sample (README.md). Each one is
-# a container shape: which VM it runs in, what is mounted, and how it reaches the network. A guest
-# keeps the one it was created with, and every command names it again: a wrong one is refused.
-set -eu
-# The VM is chosen per command, by Docker context. DOCKER_HOST in the caller's environment would
-# override that silently, and send every guest command to whatever daemon it names.
-unset DOCKER_HOST
+#!/usr/bin/env python3
+"""cayo: isolated environments for AI agents and other untrusted work (README.md).
+Profiles are trust levels: trusted, public, hostile-web, hostile-sample (README.md). Each one is
+a container shape: which VM it runs in, what is mounted, and how it reaches the network. A guest
+keeps the one it was created with, and every command names it again: a wrong one is refused.
+"""
+# One file, the standard library only, Python 3.9 or later (what macOS ships). Everything cayo does
+# to the machine it does by running docker and colima: the functions below are those commands, in
+# the order a reader meets them. Pure logic (names, hosts, lists, settings) is in functions of its
+# own at the top, which test/unit tests without Docker.
+import json
+import os
+import re
+import signal
+import subprocess
+import sys
+import tempfile
+import time
 
-usage() { sed -n '3,/^# Profiles are/p' "$0" | sed '$d; s/^# \{0,1\}//' >&2; exit 64; }
-die() { echo "cayo: $*" >&2; exit 1; }
-# matches <pattern> <value>: whether the value, all of it, matches. grep reads line by line, so a
-# value with a newline in it would pass on any one of its lines.
-matches() { [ "$(printf '%s\n' "$2" | wc -l)" -eq 1 ] && printf '%s\n' "$2" | grep -Eqx -e "$1"; }
-vms="cayo-vm-trusted cayo-vm-hostile"   # as colima and Docker know them; commands say trusted, hostile
-
-# The checkout holds the tool (this script, the Dockerfiles, the proxies'
-# configuration); ~/.cayo holds the user's files: config, guest-init, image/, egress/ allow-lists.
-bin=$(dirname "$(readlink -f "$0")")
-root=$(cd "$bin/.." && pwd)
-user_dir=${CAYO_DIR:-$HOME/.cayo}   # CAYO_DIR: another directory, as test/run uses
-
-# What the environment gives, noted before any default is set. Names from env's output are only
-# candidates: a line of some other variable's value can look like one. Kept when the variable
-# really is set.
-from_env=
-for var in $(env | sed -n 's/^\(CAYO_NO_PROXY\)=.*/\1/p; s/^\(CAYO_INIT_[A-Za-z0-9_]*\)=.*/\1/p'); do
-  ! eval "[ -n \"\${$var+set}\" ]" || from_env="$from_env $var"
-done
-
-# Settings, overridable in ~/.cayo/config, a shell file of these variables (README.md). Not in
-# the environment, which sets only CAYO_DIR, CAYO_NO_PROXY and the CAYO_INIT_* variables: those
-# are per command, so what the environment gives wins over the file.
-CAYO_DOTFILES="$user_dir/dotfiles"          # mounted read-only into trusted and public guests
-CAYO_DOTFILES_MOUNT=/home/cayo/.dotfiles    # where guests see it
-CAYO_VM_TRUSTED_MOUNTS=                     # more host paths for cayo-vm-trusted, read-only
-CAYO_VM_TRUSTED_CPUS=4; CAYO_VM_TRUSTED_MEMORY=8   # each VM's size: CPUs, and memory in GiB
-CAYO_VM_HOSTILE_CPUS=2; CAYO_VM_HOSTILE_MEMORY=2
-CAYO_NO_PROXY=${CAYO_NO_PROXY:-}            # hosts a new guest reaches directly (its dev services)
-for var in $from_env; do eval "env_$var=\${$var-}"; done
-[ ! -f "$user_dir/config" ] || . "$user_dir/config"
-for var in $from_env; do eval "$var=\$env_$var"; done
-case $CAYO_DOTFILES in
-  ''|/*) ;;                            # empty: no dotfiles
-  *) die "CAYO_DOTFILES must be an absolute path, or empty for none: $CAYO_DOTFILES" ;;
-esac
-
-# ---- VMs and images --------------------------------------------------------------------------
-
-# The dotfiles' real path, which is what the VM mounts and guests bind, or nothing: when the
-# setting is empty (cd "" succeeds, and would give the current directory) or the path isn't there.
-dotfiles_path() {
-  [ -n "$CAYO_DOTFILES" ] || return 0
-  (cd "$CAYO_DOTFILES" 2>/dev/null && pwd -P) || true
+USAGE = """\
+  cayo ls                                     the VMs, and the guests in each, with their state
+                                              and forwarded ports
+  cayo new    <profile> <name>                create the guest <name>, of that profile
+  cayo rm     <profile> <name>                remove it, after asking: its network, sidecars,
+                                              home volume and allow-list
+  cayo recreate <profile> <name>              recreate it from the current images, keeping its
+                                              home volume and forwarded ports
+  cayo reinit <profile> <name>                run ~/.cayo/guest-init in it again
+  cayo stop   <profile> <name>                stop it, with its sidecars; start brings it back
+  cayo start  <profile> <name>
+  cayo exec   <profile> <name> [cmd...]       run a command in it (default: a login shell)
+  cayo port   <profile> <name> <port>[:<guest-port>]
+                                              forward 127.0.0.1:<port> on the host to the guest
+  cayo unport <profile> <name> <port>         stop forwarding that host port
+  cayo reload <profile> <name>                reload its proxy, after editing its allow-list
+  cayo denied <profile> <name>                the hosts its proxy refused, most frequent first
+  cayo allow  <profile> <name> <host>...      add hosts to its allow-list, and reload
+  cayo disallow <profile> <name> <host>...    take hosts off it, and reload
+  cayo verify <profile> <name> [allowed-url]  check it against README.md's checklist
+  cayo verify                                 check every running guest, in short
+  cayo build                                  rebuild the guest and sidecar images in each
+                                              running VM, on an updated base
+  cayo vm start|stop|delete <vm>              create or start a VM (trusted, hostile) with its
+                                              mounts; stop it; delete it with all its data
+"""
+VMS = {"trusted": "cayo-vm-trusted", "hostile": "cayo-vm-hostile"}   # as colima and Docker know them
+PROFILES = {   # profile: (the VM its guests run in, how they reach the network)
+    "trusted": ("cayo-vm-trusted", "allowlist"),
+    "public": ("cayo-vm-trusted", "allowlist"),
+    "hostile-web": ("cayo-vm-hostile", "public"),
+    "hostile-sample": ("cayo-vm-hostile", "none"),
 }
+SIDECAR_IMAGE = "cayo-image-sidecar"
+HOST_ADDRESS = "192.168.5.2"   # the host, as containers in colima's VMs reach it
+HOME = os.path.expanduser("~")
+# The checkout holds the tool (this script, the Dockerfiles, the proxies' configuration);
+# ~/.cayo holds the user's files: config, guest-init, image/, egress/ allow-lists.
+ROOT = os.path.dirname(os.path.dirname(os.path.realpath(__file__)))
 
-# The image a guest of a profile runs: the most specific of the user's layers that exists
-# (~/.cayo/image/<profile>/Dockerfile, then ~/.cayo/image/Dockerfile), else the base.
-guest_image() {
-  if [ -f "$user_dir/image/$1/Dockerfile" ]; then echo "cayo-image-$1"
-  elif [ -f "$user_dir/image/Dockerfile" ]; then echo cayo-image-local
-  else echo cayo-image-base; fi
-}
 
-# docker version, not info: it asks the daemon as well, and answers in a third of the time.
-vm_running() { docker --context "colima-$1" version >/dev/null 2>&1; }
+class Refused(Exception):
+    """What a command can't or won't do. Its text is the message; the command ends with status 1."""
 
-# The VMs. This is their one definition: what each mounts from the host, read-only unless marked
-# :w, and nothing else. Only their sizes are settings. The proxies' configuration is copied into
-# them (start_proxy), so no VM mounts it.
-vm_start() {
-  vm=$1; exchange_root="$HOME/cayo-exchange/$vm"
-  case $vm in
-    cayo-vm-trusted)
-      set -- --cpus "$CAYO_VM_TRUSTED_CPUS" --memory "$CAYO_VM_TRUSTED_MEMORY" --mount "$exchange_root:w"
-      dotfiles=$(dotfiles_path); [ -z "$dotfiles" ] || set -- "$@" --mount "$dotfiles"
-      for path in $CAYO_VM_TRUSTED_MOUNTS; do set -- "$@" --mount "$path"; done ;;
-    cayo-vm-hostile)
-      set -- --cpus "$CAYO_VM_HOSTILE_CPUS" --memory "$CAYO_VM_HOSTILE_MEMORY" --mount "$exchange_root:w" ;;
-  esac
-  if vm_running "$vm"; then
-    echo "cayo: $vm is running; to change its mounts or size: cayo vm stop ${vm#cayo-vm-}, then start it again"
-  else
-    mkdir -p "$exchange_root"
-    # --activate=false: the machine's default Docker context stays what it was.
-    colima start --profile "$vm" --activate=false "$@"
-  fi
-  docker --context "colima-$vm" image inspect cayo-image-base cayo-image-sidecar >/dev/null 2>&1 || build_images "$vm"
-}
 
-# The images, on a freshly pulled Debian: the guests' base, the user's layers if any, and the
-# sidecars' (the proxy and the port forwarders); then drop the images the rebuild left unused.
-# Guests keep the images they were created from until `cayo recreate`. The base and the sidecar
-# need no build context: their Dockerfiles are sent alone.
-build_images() {
-  echo "cayo: building the images in $1"
-  docker --context "colima-$1" build --pull -t cayo-image-base - < "$root/Dockerfile"
-  docker --context "colima-$1" build --pull -t cayo-image-sidecar - < "$root/egress/Dockerfile"
-  [ ! -f "$user_dir/image/Dockerfile" ] || docker --context "colima-$1" build -t cayo-image-local "$user_dir/image"
-  for p in trusted public hostile-web hostile-sample; do
-    [ ! -f "$user_dir/image/$p/Dockerfile" ] || docker --context "colima-$1" build -t "cayo-image-$p" "$user_dir/image/$p"
-  done
-  docker --context "colima-$1" image prune -f >/dev/null
-}
+def die(message):
+    raise Refused(message)
 
-vm_command() {
-  [ $# -eq 2 ] || usage
-  case $2 in trusted|hostile) vm="cayo-vm-$2" ;; *) die "unknown VM $2 (VMs: trusted, hostile)" ;; esac
-  case $1 in
-    start)  vm_start "$vm" ;;
-    stop)   colima stop --profile "$vm" ;;
-    # --data: otherwise the VM's Docker data (images, guests' home volumes) stays on disk, and a
-    # VM created later with the same name gets it back.
-    delete) colima delete --data --profile "$vm" ;;
-    *)      usage ;;
-  esac
-}
 
-build_command() {
-  built=
-  for vm in $vms; do
-    vm_running "$vm" || continue
-    build_images "$vm"; built=1
-  done
-  [ -n "$built" ] || die "no VM is running; start one with: cayo vm start trusted"
-}
+def usage():
+    sys.stderr.write(USAGE)
+    sys.exit(64)
 
-# ---- The guest a command works on ------------------------------------------------------------
 
-# The guest a command works on, from its profile and name; the VM it runs in (hostile guests never
-# share one with the others), selected for every docker command that follows. It sets what the
-# rest reads: profile, name, guest, home_volume, vm, egress, exchange_dir, allow_list.
-guest_context() {
-  profile=$1; name=$2
-  # Lower-case letters, digits, dots and underscores: what Docker accepts in a name, minus '-'
-  # (cayo names a guest's network, volume and sidecars by appending to the container's name) and
-  # minus capitals (its allow-list and exchange directory are host files, and macOS's file system
-  # takes Shop and shop for one name). The name is also part of a hostname, the proxy's: so no
-  # empty label (two dots, a dot at the end) and no label past 63 characters.
-  matches '[A-Za-z0-9][A-Za-z0-9_.]*' "$name" || die "not a guest's name: $name"
-  guest="cayo-guest-$name"           # the container; also the prefix of its network and sidecars
-  home_volume="$guest-home"
-  case $profile in
-    trusted|public)             vm=cayo-vm-trusted; egress=allowlist ;;
-    hostile-web)                vm=cayo-vm-hostile; egress=public ;;
-    hostile-sample)             vm=cayo-vm-hostile; egress=none ;;
-    *) die "unknown profile $profile (profiles: trusted, public, hostile-web, hostile-sample)" ;;
-  esac
-  export DOCKER_CONTEXT="colima-$vm"
-  vm_running "$vm" || die "VM $vm isn't running; start it with: cayo vm start ${vm#cayo-vm-}"
-  # The rule for a new name. A guest made under an earlier, looser one can still be worked on and
-  # removed, and brought back by `cayo new` while its home volume is there.
-  [ "$command" != new ] || docker volume inspect "$home_volume" >/dev/null 2>&1 \
-    || { matches '[a-z0-9]+([._][a-z0-9]+)*' "$name" && [ "${#name}" -le 40 ]; } \
-    || die "guest names are lower-case letters and digits, with single '.' or '_' between them, 40 characters at most: $name"
-  # The profile is no part of a guest's name, so a name is one guest in its VM, and the profile it
-  # was created with is recorded on its container and on its home volume. A command that names
-  # another is refused: nothing meant for a guest of one profile reaches a guest of another.
-  recorded=$(docker container inspect -f '{{index .Config.Labels "cayo.profile"}}' "$guest" 2>/dev/null) \
-    || recorded=$(docker volume inspect -f '{{index .Labels "cayo.profile"}}' "$home_volume" 2>/dev/null) \
-    || recorded=
-  [ -z "$recorded" ] || [ "$recorded" = "$profile" ] || die "$guest is a $recorded guest, not $profile"
-  exchange_dir="$HOME/cayo-exchange/$vm/$guest"
-  allow_list="$user_dir/egress/$guest.txt"
-}
+def say(message, error=False):
+    print(f"cayo: {message}", file=sys.stderr if error else sys.stdout, flush=True)
 
-# Every command on a guest but `new` and `rm`, which make their own checks: the guest exists, and
-# for a command that works inside it or through its proxy, runs. Checked here, once, so that no
-# command leaves something behind for a guest that isn't there (a forwarder, an allow-list).
-require_guest() {
-  docker container inspect "$guest" >/dev/null 2>&1 || die "no guest $guest"
-  case $command in recreate|stop|start|unport) return ;; esac
-  [ "$(docker container inspect -f '{{.State.Running}}' "$guest")" = true ] \
-    || die "$guest is stopped; start it with: cayo start $profile $name"
-}
 
-# A new guest's name must be free of a container; a proxy or forwarders left under it, by an
-# attempt that failed, are removed before the new ones are made. What else may be there is taken
-# over, and said: a home volume and a network, left by a `cayo recreate` that failed halfway or by
-# `cayo rm` keeping a network that dev services were on; an allow-list or exchange files, left by
-# a guest that went without `cayo rm` (its VM was deleted, say). The checks that follow are what
-# says whether the result is sound.
-require_free() {
-  ! docker container inspect "$guest" >/dev/null 2>&1 || die "$guest exists"
-  ! docker volume inspect "$home_volume" >/dev/null 2>&1 \
-    || echo "cayo: $guest starts on a home volume that was already there"
-  ! docker network inspect "$guest" >/dev/null 2>&1 \
-    || echo "cayo: $guest starts on a network that was already there (with whatever else is on it)"
-  [ "$egress" != allowlist ] || [ ! -f "$allow_list" ] \
-    || echo "cayo: $guest starts with the allow-list that was already there, $allow_list"
-  [ -z "$(ls -A "$exchange_dir" 2>/dev/null)" ] \
-    || echo "cayo: $guest starts with files already in its exchange directory, $exchange_dir"
-}
+# ---- Names, hosts, lists: the rules, without Docker -------------------------------------------
 
-# The images a guest needs, checked before anything is created or removed for it.
-require_images() {
-  for image in "$(guest_image "$profile")" cayo-image-sidecar; do
-    docker image inspect "$image" >/dev/null 2>&1 || die "no image $image in $vm; build it with: cayo build"
-  done
-}
+def is_guest_name(name):
+    """What can be a guest's name at all: commands on a guest that exists accept this much."""
+    return re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.]*", name) is not None
 
-# Whether this guest gets the dotfiles: trusted and public guests, when there are any.
-guest_dotfiles() {
-  case $profile in trusted|public) dotfiles_path ;; esac
-}
 
-# The guest's containers: itself, its proxy, its forwarders. By label, not by name: a name is a
-# pattern to grep ('.' matches any character), and one guest's would match another's.
-guest_containers() {
-  docker ps -a --filter "label=cayo.guest=$guest" --format '{{.Names}}'
-}
+def is_new_guest_name(name):
+    """The rule for a new name. Lower-case letters and digits with single '.' or '_' between them:
+    what Docker accepts in a name, minus '-' (cayo names a guest's network, volume and sidecars by
+    appending to the container's name) and minus capitals (its allow-list and exchange directory
+    are host files, and macOS's file system takes Shop and shop for one name). The name is also
+    part of a hostname, the proxy's: so no empty label (two dots, a dot at the end) and no label
+    past 63 characters, which 40 for the name keeps."""
+    return re.fullmatch(r"[a-z0-9]+([._][a-z0-9]+)*", name) is not None and len(name) <= 40
 
-# ---- Egress: the proxy and its allow-list ----------------------------------------------------
 
-# What every sidecar gets. The label is how a guest's containers are found (guest_containers).
-# They sit on the bridge, which has a route out, and on the guest's network: ip_forward off, so
-# they pass on only what their own program (Squid, socat) accepts, never a packet sent at them.
-sidecar_options() {
-  sidecar="--label cayo.guest=$guest --network bridge --restart unless-stopped --init \
-    --cap-drop NET_RAW --sysctl net.ipv4.ip_forward=0"
-}
+def is_hostname(host):
+    """A hostname, or .domain for its subdomains too: nothing Squid could read as anything else."""
+    label = r"[A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?"
+    return re.fullmatch(rf"\.?{label}(\.{label})+", host) is not None
 
-# The egress proxy: on the guest's internal network and on the bridge, the guest's only way out.
-# Its configuration and allow-list are copied in from the host (docker cp, which reads them on the
-# host, links resolved), so no VM mounts them, and edits take `cayo reload`. This is for a proxy
-# being made; a running one gets them through reload_proxy.
-copy_proxy_config() {
-  docker cp -L "$root/egress/squid-$egress.conf" "$guest-proxy:/etc/squid/squid.conf"
-  [ "$egress" != allowlist ] || docker cp -L "$allow_list" "$guest-proxy:/etc/squid/allow.txt"
-}
 
-# What a proxy about to be made will load: the guest's allow-list, made here when there is none,
-# and a check that Squid accepts it with the configuration. Asked of a throwaway container, before
-# anything of the guest is made or removed: a proxy that can't load its list just doesn't start,
-# and by then `cayo recreate` has removed the guest.
-check_proxy_config() {
-  [ "$egress" != none ] || return 0
-  if [ "$egress" = allowlist ] && [ ! -f "$allow_list" ]; then
-    # A new list starts as a copy of ~/.cayo/egress/default.txt, the user's hosts for every new
-    # guest, or else of the commented template, empty: the proxy refuses everything until
-    # `cayo allow` adds hosts.
-    mkdir -p "$user_dir/egress"
-    if [ -f "$user_dir/egress/default.txt" ]; then
-      cp "$user_dir/egress/default.txt" "$allow_list"
-      echo "cayo: created $allow_list from egress/default.txt"
-    else
-      cp "$root/examples/allow-list.txt" "$allow_list"
-      echo "cayo: created $allow_list, empty: add hosts with cayo allow $profile $name <host>..."
-    fi
-  fi
-  docker rm -f "$guest-check" >/dev/null 2>&1 || true
-  # Without the guest's label: it is no part of the guest. remove_containers knows it by name.
-  docker create --name "$guest-check" --network none cayo-image-sidecar squid -k parse >/dev/null
-  if ! { docker cp -L "$root/egress/squid-$egress.conf" "$guest-check:/etc/squid/squid.conf" \
-      && { [ "$egress" != allowlist ] || docker cp -L "$allow_list" "$guest-check:/etc/squid/allow.txt"; }; }; then
-    docker rm -f "$guest-check" >/dev/null 2>&1 || true
-    die "can't copy in the configuration $guest's proxy would get"
-  fi
-  if out=$(docker start -a "$guest-check" 2>&1); then
-    docker rm -f "$guest-check" >/dev/null
-  else
-    docker rm -f "$guest-check" >/dev/null 2>&1 || true
-    printf '%s\n' "$out" | grep -E 'ERROR|FATAL' >&2 || printf '%s\n' "$out" >&2
-    [ "$egress" != allowlist ] || echo "cayo: its allow-list is $allow_list" >&2
-    die "Squid refuses the configuration $guest's proxy would get"
-  fi
-}
+def parse_port(spec):
+    """<port> or <port>:<guest-port>, written as numbers are (no leading zero), or None."""
+    if re.fullmatch(r"[1-9][0-9]*(:[1-9][0-9]*)?", spec) is None:
+        return None
+    host_port, _, guest_port = spec.partition(":")
+    return host_port, guest_port or host_port
 
-start_proxy() {
-  sidecar_options
-  # shellcheck disable=SC2086 # $sidecar is a list of options
-  # The PID file of a Squid that was killed (a VM stopped under it) would keep the next one from
-  # starting: the container's files outlive its processes.
-  docker create --name "$guest-proxy" --label cayo.role=proxy $sidecar \
-    cayo-image-sidecar sh -c 'rm -f /run/squid.pid; exec squid -N' >/dev/null
-  copy_proxy_config
-  docker start "$guest-proxy" >/dev/null
-  docker network connect --alias "$guest-proxy" "$guest" "$guest-proxy"
-  wait_proxy
-}
 
-# Squid takes a moment to listen, and the guest's first requests (guest-init's) must not race it.
-wait_proxy() {
-  tries=0
-  until docker exec "$guest-proxy" bash -c 'exec 3<>/dev/tcp/127.0.0.1/3128' 2>/dev/null; do
-    tries=$((tries + 1)); [ "$tries" -lt 50 ] || die "$guest-proxy didn't start listening"
-    sleep 0.2
-  done
-}
+def list_lines(text):
+    """An allow-list's lines: what a newline ends, as for Squid. Not str.splitlines, which also
+    breaks at a form feed or a Unicode line separator, and would make an entry of a comment's tail."""
+    return text.split("\n")[:-1] if text.endswith("\n") else text.split("\n") if text else []
 
-# reload_proxy [list]: give the running proxy the checkout's configuration and an allow-list (the
-# guest's own, or the one given). Both are first copied to a scratch place in the proxy and parsed
-# there; only what Squid accepts replaces what it runs on, so nothing has to be put back. An
-# entry that another one covers is fatal to Squid, and a proxy holding a list it can't load would
-# not start again. It says why it failed and returns 1; its callers say what that leaves.
-reload_proxy() {
-  list=${1:-$allow_list}
-  [ "$egress" != none ] || die "$guest has no network, so no proxy"
-  [ "$(docker container inspect -f '{{.State.Running}}' "$guest-proxy" 2>/dev/null)" = true ] \
-    || { echo "cayo: $guest-proxy isn't running; start it with: cayo start $profile $name" >&2; return 1; }
-  if ! { docker exec "$guest-proxy" sh -c 'rm -rf /tmp/new && mkdir /tmp/new' \
-      && docker cp -L "$root/egress/squid-$egress.conf" "$guest-proxy:/tmp/new/squid.conf" \
-      && { [ "$egress" != allowlist ] || docker cp -L "$list" "$guest-proxy:/tmp/new/allow.txt"; }; }; then
-    echo "cayo: couldn't copy the configuration into $guest-proxy" >&2; return 1
-  fi
-  out=$(docker exec "$guest-proxy" sh -c 'cd /tmp/new &&
-    sed "s#/etc/squid/allow.txt#/tmp/new/allow.txt#" squid.conf > parse.conf &&
-    squid -k parse -f /tmp/new/parse.conf' 2>&1) \
-    || { printf '%s\n' "$out" | grep -E 'ERROR|FATAL' >&2; echo "cayo: Squid refuses it" >&2; return 1; }
-  out=$(docker exec "$guest-proxy" sh -c 'cd /tmp/new && cp squid.conf /etc/squid/squid.conf &&
-    { [ ! -e allow.txt ] || cp allow.txt /etc/squid/allow.txt; } && squid -k reconfigure' 2>&1) \
-    || { echo "$out" >&2; echo "cayo: $guest-proxy didn't take the new configuration" >&2; return 1; }
-}
 
-# For allow and disallow. They write the list to be in a scratch file of cayo's own, $new_list,
-# and once the proxy has taken it, its content is written into the guest's list. Into, not over:
-# the list may be a link of either kind into a repository of the user's, and stays what it was.
-# That last step is not atomic, which is accepted: a list that can't be written is refused before
-# the proxy is touched, and if the write fails all the same, the scratch file is kept and named,
-# since it is then the only whole copy of what the proxy runs on. Otherwise it never outlives the
-# command, however that ends.
-new_list() {
-  [ -f "$allow_list" ] || die "$guest has no allow-list: $allow_list is missing"
-  [ -w "$allow_list" ] || die "can't write to $allow_list"
-  new_list=$(mktemp "$user_dir/egress/.new.XXXXXX")
-  trap 'rm -f "$new_list"' EXIT; trap 'exit 130' INT TERM
-  cat "$allow_list" > "$new_list"
-}
-install_list() {
-  reload_proxy "$new_list" || die "$allow_list is unchanged"
-  cat "$new_list" > "$allow_list" \
-    || { trap - EXIT; die "couldn't write $allow_list: the list $guest's proxy now runs on is in $new_list"; }
-}
+def read_list(path):
+    """A list's text as it is in the file: Python would otherwise turn a lone carriage return into
+    a newline on the way in, and so make a line where Squid sees none."""
+    with open(path, newline="") as file:
+        return file.read()
 
-# The hosts the proxy refused, from its log: CONNECT host:port, or a plain HTTP URL.
-denied_hosts() {
-  [ "$egress" != none ] || die "$guest has no network, so no proxy"
-  log=$(docker exec "$guest-proxy" cat /var/log/squid/access.log 2>/dev/null) \
-    || die "can't read the log of $guest-proxy: is it running? (cayo start $profile $name)"
-  printf '%s\n' "$log" | awk '$4 ~ /DENIED/ { print $7 }' | sed -E 's#^[a-z]+://##; s#[:/].*##' \
-    | sort | uniq -c | sort -rn
-}
 
-allow_hosts() {
-  [ "$egress" = allowlist ] || die "$guest has no allow-list (profile $profile)"
-  for host in "$@"; do
-    # A hostname, or .domain for its subdomains too: nothing Squid could read as anything else.
-    matches '\.?[A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?(\.[A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?)+' "$host" \
-      || die "not a hostname: $host"
-  done
-  new_list
-  # A list edited by hand may lack its last newline: the first host added would join that line.
-  [ ! -s "$new_list" ] || [ -z "$(tail -c 1 "$new_list")" ] || echo >> "$new_list"
-  for host in "$@"; do
-    grep -qixF -e "$host" "$new_list" \
-      || printf '%s\n' "$host" | tr '[:upper:]' '[:lower:]' >> "$new_list"
-  done
-  install_list
-}
+def write_list(file, text):
+    """Into the file as it is (a path, or an open descriptor), nothing translated."""
+    with open(file, "w", newline="") as target:
+        target.write(text)
 
-# Each host must be on the list as given, whatever its case (Squid matches names without regard
-# to it, so allow writes them in lower case): a line of its own. The proxy refuses it from the next
-# connection on; one already open stays until it closes.
-disallow_hosts() {
-  [ "$egress" = allowlist ] || die "$guest has no allow-list (profile $profile)"
-  for host in "$@"; do
-    grep -qixF -e "$host" "$allow_list" || die "$host isn't on $guest's allow-list"
-  done
-  new_list
-  for host in "$@"; do
-    kept=$(grep -vixF -e "$host" "$new_list" || true)
-    printf '%s\n' "$kept" > "$new_list"
-  done
-  install_list
-}
 
-# ---- Lifecycle -------------------------------------------------------------------------------
+def entry(line):
+    """What Squid makes of a line, to compare by: without the blanks around it or the carriage
+    return of a file saved with CRLF, and without regard to case."""
+    return line.strip(" \t\r").lower()
 
-# The container's options are built as an argument list ("$@"), so a path with a space in it
-# stays one argument.
-new_guest() {
-  # 1. Storage: the home volume, the per-guest exchange directory, and for the profiles that get
-  # them, the dotfiles.
-  docker volume create --label "cayo.profile=$profile" "$home_volume" >/dev/null
-  mkdir -p "$exchange_dir"
-  set -- -v "$home_volume:/home/cayo" -v "$exchange_dir:/home/cayo/exchange"
-  dotfiles=$(guest_dotfiles)
-  if [ -n "$dotfiles" ]; then
-    set -- "$@" -v "$dotfiles:$CAYO_DOTFILES_MOUNT:ro"
-  elif [ "$egress" = allowlist ] && [ -n "$CAYO_DOTFILES" ]; then
-    echo "cayo: no dotfiles for $guest: CAYO_DOTFILES ($CAYO_DOTFILES) doesn't exist"
-  fi
 
-  # 2. Network: none at all, or an internal network whose only way out is the proxy.
-  if [ "$egress" = none ]; then
-    set -- "$@" --network none
-  else
-    docker network inspect "$guest" >/dev/null 2>&1 \
-      || docker network create --internal "$guest" >/dev/null   # recreate finds it there
-    start_proxy
-    proxy="http://$guest-proxy:3128"
-    # The hosts reached directly name the user's services: like everything of the user's, not
-    # for a hostile guest.
-    case $profile in hostile-*) direct= ;; *) direct=$CAYO_NO_PROXY ;; esac
-    no_proxy="localhost,127.0.0.1${direct:+,$direct}"
-    set -- "$@" --network "$guest" \
-      -e "http_proxy=$proxy" -e "https_proxy=$proxy" -e "HTTP_PROXY=$proxy" -e "HTTPS_PROXY=$proxy" \
-      -e "no_proxy=$no_proxy" -e "NO_PROXY=$no_proxy"
-  fi
+def list_with(text, hosts):
+    """An allow-list's text with hosts added, in lower case (Squid matches names without regard
+    to case). A list edited by hand may lack its last newline: the first host added would join
+    that line."""
+    if text and not text.endswith("\n"):
+        text += "\n"
+    for host in hosts:
+        if host.lower() not in (entry(line) for line in list_lines(text)):
+            text += host.lower() + "\n"
+    return text
 
-  # 3. The guest: no capabilities, no privilege escalation, idle until something execs into it.
-  # --restart unless-stopped, here and on the sidecars: a VM start brings them back, unless
-  # `cayo stop` stopped them.
-  docker run -d --name "$guest" --hostname "$guest" --init --restart unless-stopped \
-    --label "cayo.guest=$guest" --label cayo.role=guest --label "cayo.profile=$profile" \
-    --cap-drop ALL --security-opt no-new-privileges:true \
-    -e TERM=xterm-256color "$@" \
-    "$(guest_image "$profile")" sleep infinity >/dev/null
-}
 
-# ~/.cayo/guest-init, sent to a new guest and run by its shell (the host only sends it), with
-# CAYO_PROFILE, CAYO_NAME and every CAYO_INIT_* variable set in the environment or in
-# ~/.cayo/config. Never for hostile guests: they get nothing of the user's, those variables
-# included.
-guest_init() {
-  hook="$user_dir/guest-init"
-  [ -f "$hook" ] || return 0
-  case $profile in hostile-*) return 0 ;; esac
-  set -- -e CAYO_PROFILE="$profile" -e CAYO_NAME="$name"
-  for var in $(set | sed -n 's/^\(CAYO_INIT_[A-Za-z0-9_]*\)=.*/\1/p'); do
-    export "${var?}"; set -- "$@" -e "$var"
-  done
-  echo "cayo: running ~/.cayo/guest-init in $guest"
-  # The guest writes the script to a file first, then runs that with nothing on its input: run
-  # straight from the pipe, a command in it that reads its input (an installer asking a question)
-  # would eat the lines that follow, and the script would end there without an error.
-  docker exec -i "$@" "$guest" sh -c 'script=$(mktemp) && trap "rm -f \"$script\"" EXIT &&
-    trap "exit 130" INT TERM && cat > "$script" && sh "$script" </dev/null' < "$hook" \
-    || die "guest-init failed in $guest, which exists: fix it, then cayo reinit $profile $name"
-}
+def list_without(text, hosts):
+    """An allow-list's text without the lines that are these hosts, whatever their case."""
+    gone = {host.lower() for host in hosts}
+    return "".join(line + "\n" for line in list_lines(text) if entry(line) not in gone)
 
-# guest-init again, in a guest that exists: after it failed, or changed. It gets what `cayo new`
-# would give it now: variables that were in the environment of `cayo new` must be given again.
-reinit_guest() {
-  case $profile in hostile-*) die "hostile guests get no guest-init" ;; esac
-  [ -f "$user_dir/guest-init" ] || die "no $user_dir/guest-init"
-  guest_init
-}
 
-stop_guest() {
-  guest_containers | xargs docker stop >/dev/null
-}
+def denied_in(log):
+    """The hosts Squid refused, from its access log: (count, host), most frequent first. The log
+    has CONNECT host:port, or a plain HTTP URL."""
+    counts = {}
+    for line in log.splitlines():
+        fields = line.split()
+        if len(fields) > 6 and "DENIED" in fields[3]:
+            host = re.split(r"[:/]", re.sub(r"^[a-z]+://", "", fields[6]))[0]
+            counts[host] = counts.get(host, 0) + 1
+    return sorted(((count, host) for host, count in counts.items()), key=lambda c: (-c[0], c[1]))
 
-# The proxy first, listening before the guest is back; then the guest and its forwarders.
-start_guest() {
-  if [ "$egress" != none ]; then docker start "$guest-proxy" >/dev/null; wait_proxy; fi
-  guest_containers | grep -vxF "$guest-proxy" | xargs docker start >/dev/null
-}
 
-# The guest's containers. Its home volume stays, and so does its network: dev services may be on
-# it, and Docker removes no network that has containers.
-remove_containers() {
-  guest_containers | xargs docker rm -f -v >/dev/null 2>&1 || true  # -v: also anonymous volumes
-  docker rm -f "$guest-check" >/dev/null 2>&1 || true   # what an interrupted check_proxy_config left
-}
+def read_settings(environ, user_dir):
+    """The settings: defaults, overridden by ~/.cayo/config, a shell file of these variables
+    (README.md), which a shell evaluates. Not by the environment, which gives only CAYO_DIR,
+    CAYO_NO_PROXY and the CAYO_INIT_* variables: those are per command, so what the environment
+    gives wins over the file. Returns the settings and the names the environment gave."""
+    settings = {
+        "CAYO_DOTFILES": os.path.join(user_dir, "dotfiles"),   # mounted read-only into trusted and public guests
+        "CAYO_DOTFILES_MOUNT": "/home/cayo/.dotfiles",         # where guests see it
+        "CAYO_VM_TRUSTED_MOUNTS": "",                          # more host paths for cayo-vm-trusted, read-only
+        "CAYO_VM_TRUSTED_CPUS": "4", "CAYO_VM_TRUSTED_MEMORY": "8",   # each VM's size: CPUs, memory in GiB
+        "CAYO_VM_HOSTILE_CPUS": "2", "CAYO_VM_HOSTILE_MEMORY": "2",
+        "CAYO_NO_PROXY": "",                                   # hosts a new guest reaches directly
+    }
+    from_env = {name: value for name, value in environ.items()
+                if name == "CAYO_NO_PROXY" or re.fullmatch(r"CAYO_INIT_[A-Za-z0-9_]*", name)}
+    config = os.path.join(user_dir, "config")
+    if os.path.isfile(config):
+        # The shell has the defaults, reads the file, and prints every CAYO_* variable it then
+        # has, each ended by a NUL. Names come from `set`, where a line of some other variable's
+        # value can look like one: kept only when the variable really is set. An error in the file
+        # (a command that fails, a variable that isn't set) stops cayo, and what the file prints
+        # goes to stderr, out of the way of what is read here. IFS is the shell's own again after
+        # it: the loop splits words, whatever the file left it at.
+        script = r'''
+            set -eu
+            . "$1" >&2
+            unset IFS
+            for name in $(set | sed -n 's/^\(CAYO_[A-Za-z0-9_]*\)=.*/\1/p'); do
+              eval "[ -n \"\${$name+set}\" ]" || continue
+              eval "printf '%s=%s\0' \"\$name\" \"\$$name\""
+            done
+            printf 'read to the end\0'
+        '''
+        shell = subprocess.run(["sh", "-c", script, "sh", config], env={**environ, **settings},
+                               stdout=subprocess.PIPE)
+        if shell.returncode != 0:
+            die(f"{config} stopped with status {shell.returncode}. It is read under `set -eu`: a command "
+                "that fails ends it, as does a last line like `[ -d x ] && VAR=y` when the test is false "
+                "(write that with `if`)")
+        printed = shell.stdout.decode().split("\0")
+        if printed[-2:] != ["read to the end", ""]:
+            die(f"{config} was not read to its end (an `exit` in it, say): nothing of it is used")
+        for variable in printed[:-2]:
+            name, equals, value = variable.partition("=")
+            if equals and (name in settings or name.startswith("CAYO_INIT_")):
+                settings[name] = value
+    settings.update(from_env)
+    if settings["CAYO_DOTFILES"] and not os.path.isabs(settings["CAYO_DOTFILES"]):
+        die(f"CAYO_DOTFILES must be an absolute path, or empty for none: {settings['CAYO_DOTFILES']}")
+    return settings, set(from_env)
 
-# Removing a guest removes the only copy of whatever in its home was never fetched or pushed, so
-# it asks. Its allow-list goes with it: a later guest of the same name starts from the default.
-remove_guest() {
-  [ -n "$(guest_containers)" ] || docker volume inspect "$home_volume" >/dev/null 2>&1 \
-    || docker network inspect "$guest" >/dev/null 2>&1 \
-    || docker container inspect "$guest-check" >/dev/null 2>&1 || die "no guest $guest"
-  printf 'cayo: remove %s with its home volume (its repos, and any work not fetched or pushed)? [y/N] ' "$guest"
-  read -r answer || answer=
-  case $answer in y|Y) ;; *) die "not removed" ;; esac
-  remove_containers
-  docker network rm "$guest" >/dev/null 2>&1 || ! docker network inspect "$guest" >/dev/null 2>&1 \
-    || echo "cayo: kept the network $guest: other containers are on it (dev services?)"
-  ! docker volume inspect "$home_volume" >/dev/null 2>&1 || docker volume rm "$home_volume" >/dev/null
-  [ "$egress" != allowlist ] || rm -f "$allow_list"   # a hostile guest of that name has none
-  rmdir "$exchange_dir" 2>/dev/null || [ ! -d "$exchange_dir" ] \
-    || echo "cayo: kept $exchange_dir, which isn't empty"
-}
 
-recreate_guest() {
-  require_images
-  check_proxy_config
-  ports=$(forwarded_ports "$guest")
-  # The hosts it reaches directly were given to `cayo new`; they are kept unless the environment
-  # gives them again.
-  kept=$(docker container inspect -f '{{range .Config.Env}}{{println .}}{{end}}' "$guest" \
-    | sed -n 's/^no_proxy=localhost,127\.0\.0\.1,\{0,1\}//p')
-  case " $from_env " in *" CAYO_NO_PROXY "*) ;; *) CAYO_NO_PROXY=$kept ;; esac
-  # From here until the new guest stands, a failure leaves the home volume without its guest.
-  trap 'echo "cayo: recreate stopped halfway. This brings $guest back on its home volume: ${CAYO_NO_PROXY:+CAYO_NO_PROXY=$CAYO_NO_PROXY }cayo new $profile $name${ports:+ (then forward its ports again: $(echo $ports))}" >&2' EXIT
-  remove_containers
-  new_guest
-  trap - EXIT
-  unforwarded=
-  for port in $ports; do (forward_port "$port") || unforwarded="$unforwarded $port"; done
-  [ -z "$unforwarded" ] || echo "cayo: these ports of $guest are no longer forwarded:$unforwarded" >&2
-  verify_new
-  [ -z "$unforwarded" ] || exit 1
-}
+# ---- Running commands -------------------------------------------------------------------------
 
-# ---- Ports -----------------------------------------------------------------------------------
+def run(*argv, input=None):
+    """Run a command and return it finished, with what it printed (.stdout, .stderr) and its
+    status (.returncode). Never through a shell: the arguments are a list."""
+    return subprocess.run(argv, input=input, text=True,
+                          stdout=subprocess.PIPE, stderr=subprocess.PIPE)
 
-# A forwarder for one port, on the bridge (Docker publishes no ports of a container that is only
-# on an internal network) and attached to the guest's network. colima forwards the published port
-# to the host's 127.0.0.1.
-forward_port() {
-  [ "$egress" != none ] || die "$guest has no network, so no ports to forward"
-  matches '[1-9][0-9]*(:[1-9][0-9]*)?' "$1" || die "not a port, or <port>:<guest-port>: $1"
-  host_port=${1%%:*}; guest_port=${1#*:}
-  forwarder="$guest-port-$host_port"
-  ! docker container inspect "$forwarder" >/dev/null 2>&1 || die "port $host_port is already forwarded"
-  sidecar_options
-  # shellcheck disable=SC2086 # $sidecar is a list of options
-  docker run -d --name "$forwarder" --label cayo.role=port $sidecar \
-    -p "127.0.0.1:$host_port:$guest_port" \
-    cayo-image-sidecar socat "TCP-LISTEN:$guest_port,fork,reuseaddr" "TCP:$guest:$guest_port" >/dev/null \
-    || { docker rm -f "$forwarder" >/dev/null 2>&1; die "can't forward port $host_port"; }
-  docker network connect "$guest" "$forwarder" \
-    || { docker rm -f "$forwarder" >/dev/null 2>&1; die "can't forward port $host_port"; }
-}
 
-remove_port() {
-  matches '[1-9][0-9]*' "$1" || die "not a port: $1"
-  docker container inspect "$guest-port-$1" >/dev/null 2>&1 || die "port $1 isn't forwarded to $guest"
-  docker rm -f "$guest-port-$1" >/dev/null
-}
+def ok(*argv):
+    """Whether a command succeeds; what it prints is dropped."""
+    return run(*argv).returncode == 0
 
-# forwarded_ports <container>: a guest's forwarded ports, as <host-port>:<guest-port>, read from
-# the forwarders themselves.
-forwarded_ports() {
-  docker ps -a --filter "label=cayo.guest=$1" --filter label=cayo.role=port \
-    --format '{{.Names}}' | while read -r forwarder; do
-    docker container inspect -f '{{range $p, $b := .HostConfig.PortBindings}}{{(index $b 0).HostPort}}:{{$p}}{{end}}' \
-      "$forwarder" | sed 's#/tcp$##'
-  done
-}
 
-# ---- Exec ------------------------------------------------------------------------------------
+def out(*argv):
+    """What a command prints, when it must succeed: if it fails, its own error is shown and cayo
+    ends there."""
+    done = run(*argv)
+    if done.returncode != 0:
+        sys.stderr.write(done.stderr)
+        sys.exit(1)
+    return done.stdout.strip()
 
-# Without a command: a login shell, the one the image records for the user (bash in the base; your
-# layer may change it). COLORTERM comes along when the calling terminal sets it: it is how programs
-# learn the terminal shows 24-bit colour, and without it an editor falls back to 256.
-enter_guest() {
-  [ $# -gt 0 ] || set -- sh -c 'exec "$(getent passwd cayo | cut -d: -f7)" -l'
-  # A terminal in the guest only when both ends here are one: with the output piped or captured,
-  # a terminal would end its lines in a carriage return and merge stderr into it.
-  if [ -t 0 ] && [ -t 1 ]; then tty=-it; else tty=-i; fi
-  exec docker exec "$tty" -e COLORTERM -w /home/cayo/src "$guest" "$@"
-}
 
-# ---- Verification ----------------------------------------------------------------------------
+def show(*argv, stdin=None):
+    """Run a command that speaks for itself (colima, a build): its status is returned."""
+    return subprocess.run(argv, stdin=stdin).returncode
+
+
+def docker(vm, *argv):
+    return ("docker", "--context", f"colima-{vm}") + argv
+
+
+# ---- VMs and images ---------------------------------------------------------------------------
+
+def dotfiles_path():
+    """The dotfiles' real path, which is what the VM mounts and guests bind, or nothing: when the
+    setting is empty or the path isn't there."""
+    path = SETTINGS["CAYO_DOTFILES"]
+    return os.path.realpath(path) if path and os.path.isdir(path) else None
+
+
+def guest_image(profile):
+    """The image a guest of a profile runs: the most specific of the user's layers that exists
+    (~/.cayo/image/<profile>/Dockerfile, then ~/.cayo/image/Dockerfile), else the base."""
+    if os.path.isfile(os.path.join(USER_DIR, "image", profile, "Dockerfile")):
+        return f"cayo-image-{profile}"
+    if os.path.isfile(os.path.join(USER_DIR, "image", "Dockerfile")):
+        return "cayo-image-local"
+    return "cayo-image-base"
+
+
+def vm_running(vm):
+    # docker version, not info: it asks the daemon as well, and answers in a third of the time.
+    return ok(*docker(vm, "version"))
+
+
+def vm_start(vm):
+    """The VMs. This is their one definition: what each mounts from the host, read-only unless
+    marked :w, and nothing else. Only their sizes are settings. The proxies' configuration is
+    copied into them (start_proxy), so no VM mounts it."""
+    exchange_root = os.path.join(HOME, "cayo-exchange", vm)
+    kind = "TRUSTED" if vm == VMS["trusted"] else "HOSTILE"
+    options = ["--cpus", SETTINGS[f"CAYO_VM_{kind}_CPUS"], "--memory", SETTINGS[f"CAYO_VM_{kind}_MEMORY"],
+               "--mount", f"{exchange_root}:w"]
+    if vm == VMS["trusted"]:
+        for path in filter(None, [dotfiles_path()] + SETTINGS["CAYO_VM_TRUSTED_MOUNTS"].split()):
+            options += ["--mount", path]
+    if vm_running(vm):
+        short = vm[len("cayo-vm-"):]
+        say(f"{vm} is running; to change its mounts or size: cayo vm stop {short}, then start it again")
+    else:
+        os.makedirs(exchange_root, exist_ok=True)
+        # --activate=false: the machine's default Docker context stays what it was.
+        if show("colima", "start", "--profile", vm, "--activate=false", *options) != 0:
+            sys.exit(1)
+    if not ok(*docker(vm, "image", "inspect", "cayo-image-base", SIDECAR_IMAGE)):
+        build_images(vm)
+
+
+def build_images(vm):
+    """The images, on a freshly pulled Debian: the guests' base, the user's layers if any, and the
+    sidecars' (the proxy and the port forwarders); then drop the images the rebuild left unused.
+    Guests keep the images they were created from until `cayo recreate`. The base and the sidecar
+    need no build context: their Dockerfiles are sent alone."""
+    say(f"building the images in {vm}")
+    builds = [("cayo-image-base", os.path.join(ROOT, "Dockerfile")),
+              (SIDECAR_IMAGE, os.path.join(ROOT, "egress", "Dockerfile"))]
+    layers = [("cayo-image-local", os.path.join(USER_DIR, "image"))]
+    layers += [(f"cayo-image-{profile}", os.path.join(USER_DIR, "image", profile)) for profile in PROFILES]
+    for image, dockerfile in builds:
+        with open(dockerfile) as source:
+            if show(*docker(vm, "build", "--pull", "-t", image, "-"), stdin=source) != 0:
+                sys.exit(1)
+    for image, directory in layers:
+        if os.path.isfile(os.path.join(directory, "Dockerfile")):
+            if show(*docker(vm, "build", "-t", image, directory)) != 0:
+                sys.exit(1)
+    out(*docker(vm, "image", "prune", "-f"))
+
+
+def vm_command(arguments):
+    if len(arguments) != 2:
+        usage()
+    action, short = arguments
+    if short not in VMS:
+        die(f"unknown VM {short} (VMs: trusted, hostile)")
+    vm = VMS[short]
+    if action == "start":
+        vm_start(vm)
+    elif action == "stop":
+        sys.exit(show("colima", "stop", "--profile", vm))
+    elif action == "delete":
+        # --data: otherwise the VM's Docker data (images, guests' home volumes) stays on disk, and
+        # a VM created later with the same name gets it back.
+        sys.exit(show("colima", "delete", "--data", "--profile", vm))
+    else:
+        usage()
+
+
+def build_command():
+    running = [vm for vm in VMS.values() if vm_running(vm)]
+    if not running:
+        die("no VM is running; start one with: cayo vm start trusted")
+    for vm in running:
+        build_images(vm)
+
+
+# ---- The guest a command works on -------------------------------------------------------------
+
+class Guest:
+    """The guest a command works on, from its profile and name: its container, which is also the
+    prefix of its network and sidecars; the VM it runs in (hostile guests never share one with
+    the others), selected for every docker command that follows; and what it has on the host."""
+
+    def __init__(self, command, profile, name):
+        if not is_guest_name(name):
+            die(f"not a guest's name: {name}")
+        if profile not in PROFILES:
+            die(f"unknown profile {profile} (profiles: trusted, public, hostile-web, hostile-sample)")
+        self.profile, self.name = profile, name
+        self.vm, self.egress = PROFILES[profile]
+        self.container = f"cayo-guest-{name}"
+        self.proxy = f"{self.container}-proxy"
+        self.check = f"{self.container}-check"
+        self.home_volume = f"{self.container}-home"
+        self.exchange_dir = os.path.join(HOME, "cayo-exchange", self.vm, self.container)
+        self.allow_list = os.path.join(USER_DIR, "egress", f"{self.container}.txt")
+        os.environ["DOCKER_CONTEXT"] = f"colima-{self.vm}"
+        if not vm_running(self.vm):
+            die(f"VM {self.vm} isn't running; start it with: cayo vm start {self.vm[len('cayo-vm-'):]}")
+        # The rule for a new name. A guest made under an earlier, looser one can still be worked
+        # on and removed, and brought back by `cayo new` while its home volume is there.
+        if command == "new" and not ok("docker", "volume", "inspect", self.home_volume) \
+                and not is_new_guest_name(name):
+            die("guest names are lower-case letters and digits, with single '.' or '_' between them, "
+                f"40 characters at most: {name}")
+        # The profile is no part of a guest's name, so a name is one guest in its VM, and the
+        # profile it was created with is recorded on its container and on its home volume. A
+        # command that names another is refused: nothing meant for a guest of one profile reaches
+        # a guest of another.
+        recorded = run("docker", "container", "inspect", "-f", '{{index .Config.Labels "cayo.profile"}}',
+                       self.container)
+        if recorded.returncode != 0:
+            recorded = run("docker", "volume", "inspect", "-f", '{{index .Labels "cayo.profile"}}',
+                           self.home_volume)
+        recorded = recorded.stdout.strip() if recorded.returncode == 0 else ""
+        if recorded and recorded != profile:
+            die(f"{self.container} is a {recorded} guest, not {profile}")
+
+    def exists(self):
+        return ok("docker", "container", "inspect", self.container)
+
+    def running(self, container=None):
+        state = run("docker", "container", "inspect", "-f", "{{.State.Running}}", container or self.container)
+        return state.returncode == 0 and state.stdout.strip() == "true"
+
+    def containers(self):
+        """The guest's containers: itself, its proxy, its forwarders. By label, not by name: a
+        name is a pattern to a filter, and one guest's would match another's."""
+        listed = out("docker", "ps", "-a", "--filter", f"label=cayo.guest={self.container}",
+                     "--format", "{{.Names}}")
+        return listed.split()
+
+    def dotfiles(self):
+        """The dotfiles this guest gets: trusted and public guests, when there are any."""
+        return dotfiles_path() if self.egress == "allowlist" else None
+
+
+def require_guest(guest, command):
+    """Every command on a guest but `new` and `rm`, which make their own checks: the guest exists,
+    and for a command that works inside it or through its proxy, runs. Checked here, once, so that
+    no command leaves something behind for a guest that isn't there (a forwarder, an allow-list)."""
+    if not guest.exists():
+        die(f"no guest {guest.container}")
+    if command not in ("recreate", "stop", "start", "unport") and not guest.running():
+        die(f"{guest.container} is stopped; start it with: cayo start {guest.profile} {guest.name}")
+
+
+def require_free(guest):
+    """A new guest's name must be free of a container; a proxy or forwarders left under it, by an
+    attempt that failed, are removed before the new ones are made. What else may be there is taken
+    over, and said: a home volume and a network, left by a `cayo recreate` that failed halfway or
+    by `cayo rm` keeping a network that dev services were on; an allow-list or exchange files,
+    left by a guest that went without `cayo rm` (its VM was deleted, say). The checks that follow
+    are what says whether the result is sound."""
+    if guest.exists():
+        die(f"{guest.container} exists")
+    if ok("docker", "volume", "inspect", guest.home_volume):
+        say(f"{guest.container} starts on a home volume that was already there")
+    if ok("docker", "network", "inspect", guest.container):
+        say(f"{guest.container} starts on a network that was already there (with whatever else is on it)")
+    if guest.egress == "allowlist" and os.path.isfile(guest.allow_list):
+        say(f"{guest.container} starts with the allow-list that was already there, {guest.allow_list}")
+    if os.path.isdir(guest.exchange_dir) and os.listdir(guest.exchange_dir):
+        say(f"{guest.container} starts with files already in its exchange directory, {guest.exchange_dir}")
+
+
+def require_images(guest):
+    """The images a guest needs, checked before anything is created or removed for it."""
+    for image in (guest_image(guest.profile), SIDECAR_IMAGE):
+        if not ok("docker", "image", "inspect", image):
+            die(f"no image {image} in {guest.vm}; build it with: cayo build")
+
+
+# ---- Egress: the proxy and its allow-list -----------------------------------------------------
+
+def sidecar_options(guest):
+    """What every sidecar gets. The label is how a guest's containers are found. They sit on the
+    bridge, which has a route out, and on the guest's network: ip_forward off, so they pass on
+    only what their own program (Squid, socat) accepts, never a packet sent at them."""
+    return ["--label", f"cayo.guest={guest.container}", "--network", "bridge", "--restart", "unless-stopped",
+            "--init", "--cap-drop", "NET_RAW", "--sysctl", "net.ipv4.ip_forward=0"]
+
+
+def proxy_config(guest):
+    return os.path.join(ROOT, "egress", f"squid-{guest.egress}.conf")
+
+
+def squid_errors(text):
+    """Squid's complaint, from what it printed: the lines that say what is wrong, or all of it."""
+    lines = [line for line in text.splitlines() if "ERROR" in line or "FATAL" in line]
+    return "\n".join(lines or text.splitlines())
+
+
+def check_proxy_config(guest):
+    """What a proxy about to be made will load: the guest's allow-list, made here when there is
+    none, and a check that Squid accepts it with the configuration. Asked of a throwaway
+    container, before anything of the guest is made or removed: a proxy that can't load its list
+    just doesn't start, and by then `cayo recreate` has removed the guest."""
+    if guest.egress == "none":
+        return
+    if guest.egress == "allowlist" and not os.path.isfile(guest.allow_list):
+        # A new list starts as a copy of ~/.cayo/egress/default.txt, the user's hosts for every
+        # new guest, or else of the commented template, empty: the proxy refuses everything until
+        # `cayo allow` adds hosts.
+        os.makedirs(os.path.dirname(guest.allow_list), exist_ok=True)
+        default = os.path.join(USER_DIR, "egress", "default.txt")
+        write_list(guest.allow_list, read_list(
+            default if os.path.isfile(default) else os.path.join(ROOT, "examples", "allow-list.txt")))
+        if os.path.isfile(default):
+            say(f"created {guest.allow_list} from egress/default.txt")
+        else:
+            say(f"created {guest.allow_list}, empty: add hosts with cayo allow {guest.profile} {guest.name} <host>...")
+    run("docker", "rm", "-f", guest.check)
+    # Without the guest's label: it is no part of the guest. remove_containers knows it by name.
+    out("docker", "create", "--name", guest.check, "--network", "none", SIDECAR_IMAGE, "squid", "-k", "parse")
+    try:
+        if not copy_proxy_config(guest, guest.check, "/etc/squid"):
+            die(f"can't copy in the configuration {guest.container}'s proxy would get")
+        parsed = run("docker", "start", "-a", guest.check)
+        if parsed.returncode != 0:
+            print(squid_errors(parsed.stdout + parsed.stderr), file=sys.stderr)
+            if guest.egress == "allowlist":
+                say(f"its allow-list is {guest.allow_list}", error=True)
+            die(f"Squid refuses the configuration {guest.container}'s proxy would get")
+    finally:
+        run("docker", "rm", "-f", guest.check)
+
+
+def copy_proxy_config(guest, container, directory, allow_list=None):
+    """The checkout's configuration and an allow-list (the guest's own, or the one given), copied
+    into a container from the host (docker cp, which reads them on the host, links resolved), so
+    no VM mounts them. Whether both arrived."""
+    copies = [(proxy_config(guest), "squid.conf")]
+    if guest.egress == "allowlist":
+        copies.append((allow_list or guest.allow_list, "allow.txt"))
+    for source, name in copies:
+        copied = run("docker", "cp", "-L", source, f"{container}:{directory}/{name}")
+        if copied.returncode != 0:
+            sys.stderr.write(copied.stderr)
+            return False
+    return True
+
+
+def start_proxy(guest):
+    """The egress proxy: on the guest's internal network and on the bridge, the guest's only way
+    out. The PID file of a Squid that was killed (a VM stopped under it) would keep the next one
+    from starting: the container's files outlive its processes."""
+    out("docker", "create", "--name", guest.proxy, "--label", "cayo.role=proxy", *sidecar_options(guest),
+        SIDECAR_IMAGE, "sh", "-c", "rm -f /run/squid.pid; exec squid -N")
+    if not copy_proxy_config(guest, guest.proxy, "/etc/squid"):
+        die(f"can't copy its configuration into {guest.proxy}")
+    out("docker", "start", guest.proxy)
+    out("docker", "network", "connect", "--alias", guest.proxy, guest.container, guest.proxy)
+    wait_proxy(guest)
+
+
+def wait_proxy(guest):
+    """Squid takes a moment to listen, and the guest's first requests (guest-init's) must not race it."""
+    for _ in range(50):
+        if ok("docker", "exec", guest.proxy, "bash", "-c", "exec 3<>/dev/tcp/127.0.0.1/3128"):
+            return
+        time.sleep(0.2)
+    die(f"{guest.proxy} didn't start listening")
+
+
+def reload_proxy(guest, allow_list=None):
+    """Give the running proxy the checkout's configuration and an allow-list (the guest's own, or
+    the one given). Both are first copied to a scratch place in the proxy and parsed there; only
+    what Squid accepts replaces what it runs on, so nothing has to be put back. An entry that
+    another one covers is fatal to Squid, and a proxy holding a list it can't load would not start
+    again. It says why it failed and returns False; its callers say what that leaves."""
+    if guest.egress == "none":
+        die(f"{guest.container} has no network, so no proxy")
+    if not guest.running(guest.proxy):
+        say(f"{guest.proxy} isn't running; start it with: cayo start {guest.profile} {guest.name}", error=True)
+        return False
+    if not ok("docker", "exec", guest.proxy, "sh", "-c", "rm -rf /tmp/new && mkdir /tmp/new") \
+            or not copy_proxy_config(guest, guest.proxy, "/tmp/new", allow_list):
+        say(f"couldn't copy the configuration into {guest.proxy}", error=True)
+        return False
+    parsed = run("docker", "exec", guest.proxy, "sh", "-c",
+                 'cd /tmp/new && sed "s#/etc/squid/allow.txt#/tmp/new/allow.txt#" squid.conf > parse.conf'
+                 " && squid -k parse -f /tmp/new/parse.conf")
+    if parsed.returncode != 0:
+        print(squid_errors(parsed.stdout + parsed.stderr), file=sys.stderr)
+        say("Squid refuses it", error=True)
+        return False
+    installed = run("docker", "exec", guest.proxy, "sh", "-c",
+                    "cd /tmp/new && cp squid.conf /etc/squid/squid.conf"
+                    " && { [ ! -e allow.txt ] || cp allow.txt /etc/squid/allow.txt; } && squid -k reconfigure")
+    if installed.returncode != 0:
+        sys.stderr.write(installed.stdout + installed.stderr)
+        say(f"{guest.proxy} didn't take the new configuration", error=True)
+        return False
+    return True
+
+
+def change_list(guest, change, hosts):
+    """For allow and disallow. The list to be is written to a scratch file of cayo's own, and once
+    the proxy has taken it, its content is written into the guest's list. Into, not over: the list
+    may be a link of either kind into a repository of the user's, and stays what it was. That last
+    step is not atomic, which is accepted: a list that can't be written is refused before the
+    proxy is touched, and if the write fails all the same, the scratch file is kept and named,
+    since it is then the only whole copy of what the proxy runs on. Otherwise it never outlives
+    the command, however that ends."""
+    if not os.path.isfile(guest.allow_list):
+        die(f"{guest.container} has no allow-list: {guest.allow_list} is missing")
+    if not os.access(guest.allow_list, os.W_OK):
+        die(f"can't write to {guest.allow_list}")
+    text = change(read_list(guest.allow_list), hosts)
+    handle, scratch = tempfile.mkstemp(prefix=".new.", dir=os.path.dirname(guest.allow_list))
+    keep = False
+    try:
+        write_list(handle, text)
+        if not reload_proxy(guest, scratch):
+            die(f"{guest.allow_list} is unchanged")
+        try:
+            write_list(guest.allow_list, text)
+        except OSError:
+            keep = True
+            die(f"couldn't write {guest.allow_list}: the list {guest.container}'s proxy now runs on is in {scratch}")
+    finally:
+        if not keep:
+            os.remove(scratch)
+
+
+def allow_hosts(guest, hosts):
+    if guest.egress != "allowlist":
+        die(f"{guest.container} has no allow-list (profile {guest.profile})")
+    for host in hosts:
+        if not is_hostname(host):
+            die(f"not a hostname: {host}")
+    change_list(guest, list_with, hosts)
+
+
+def disallow_hosts(guest, hosts):
+    """Each host must be on the list as given, whatever its case: a line of its own. The proxy
+    refuses it from the next connection on; one already open stays until it closes."""
+    if guest.egress != "allowlist":
+        die(f"{guest.container} has no allow-list (profile {guest.profile})")
+    for host in hosts:
+        # Whatever is on the list can be taken off, a name `cayo allow` would not have written
+        # included. But an empty argument would pass for every blank line.
+        if not entry(host):
+            die("an empty host")
+    if os.path.isfile(guest.allow_list):
+        listed = {entry(line) for line in list_lines(read_list(guest.allow_list))}
+        for host in hosts:
+            if host.lower() not in listed:
+                die(f"{host} isn't on {guest.container}'s allow-list")
+    change_list(guest, list_without, hosts)
+
+
+def denied_hosts(guest):
+    if guest.egress == "none":
+        die(f"{guest.container} has no network, so no proxy")
+    log = run("docker", "exec", guest.proxy, "cat", "/var/log/squid/access.log")
+    if log.returncode != 0:
+        die(f"can't read the log of {guest.proxy}: is it running? (cayo start {guest.profile} {guest.name})")
+    for count, host in denied_in(log.stdout):
+        print(f"{count:4d} {host}")
+
+
+# ---- Lifecycle --------------------------------------------------------------------------------
+
+def new_guest(guest):
+    # 1. Storage: the home volume, the per-guest exchange directory, and for the profiles that
+    # get them, the dotfiles.
+    out("docker", "volume", "create", "--label", f"cayo.profile={guest.profile}", guest.home_volume)
+    os.makedirs(guest.exchange_dir, exist_ok=True)
+    options = ["-v", f"{guest.home_volume}:/home/cayo", "-v", f"{guest.exchange_dir}:/home/cayo/exchange"]
+    dotfiles = guest.dotfiles()
+    if dotfiles:
+        options += ["-v", f"{dotfiles}:{SETTINGS['CAYO_DOTFILES_MOUNT']}:ro"]
+    elif guest.egress == "allowlist" and SETTINGS["CAYO_DOTFILES"]:
+        say(f"no dotfiles for {guest.container}: CAYO_DOTFILES ({SETTINGS['CAYO_DOTFILES']}) doesn't exist")
+
+    # 2. Network: none at all, or an internal network whose only way out is the proxy.
+    if guest.egress == "none":
+        options += ["--network", "none"]
+    else:
+        if not ok("docker", "network", "inspect", guest.container):   # recreate finds it there
+            out("docker", "network", "create", "--internal", guest.container)
+        start_proxy(guest)
+        proxy = f"http://{guest.proxy}:3128"
+        # The hosts reached directly name the user's services: like everything of the user's, not
+        # for a hostile guest.
+        direct = "" if guest.profile.startswith("hostile-") else SETTINGS["CAYO_NO_PROXY"]
+        no_proxy = "localhost,127.0.0.1" + (f",{direct}" if direct else "")
+        options += ["--network", guest.container]
+        # Both spellings: tools disagree on which they read.
+        for name, value in (("http_proxy", proxy), ("https_proxy", proxy), ("no_proxy", no_proxy)):
+            options += ["-e", f"{name}={value}", "-e", f"{name.upper()}={value}"]
+
+    # 3. The guest: no capabilities, no privilege escalation, idle until something execs into it.
+    # --restart unless-stopped, here and on the sidecars: a VM start brings them back, unless
+    # `cayo stop` stopped them.
+    out("docker", "run", "-d", "--name", guest.container, "--hostname", guest.container, "--init",
+        "--restart", "unless-stopped", "--label", f"cayo.guest={guest.container}", "--label", "cayo.role=guest",
+        "--label", f"cayo.profile={guest.profile}", "--cap-drop", "ALL",
+        "--security-opt", "no-new-privileges:true", "-e", "TERM=xterm-256color", *options,
+        guest_image(guest.profile), "sleep", "infinity")
+
+
+def guest_init(guest):
+    """~/.cayo/guest-init, sent to a new guest and run by its shell (the host only sends it), with
+    CAYO_PROFILE, CAYO_NAME and every CAYO_INIT_* variable set in the environment or in
+    ~/.cayo/config. Never for hostile guests: they get nothing of the user's, those variables
+    included."""
+    hook = os.path.join(USER_DIR, "guest-init")
+    if not os.path.isfile(hook) or guest.profile.startswith("hostile-"):
+        return
+    given = {name: value for name, value in SETTINGS.items() if name.startswith("CAYO_INIT_")}
+    given.update(CAYO_PROFILE=guest.profile, CAYO_NAME=guest.name)
+    variables = [argument for name in given for argument in ("-e", name)]   # the values go by the environment
+    say(f"running ~/.cayo/guest-init in {guest.container}")
+    # The guest writes the script to a file first, then runs that with nothing on its input: run
+    # straight from the pipe, a command in it that reads its input (an installer asking a
+    # question) would eat the lines that follow, and the script would end there without an error.
+    with open(hook) as script:
+        status = subprocess.run(
+            ["docker", "exec", "-i", *variables, guest.container, "sh", "-c",
+             'script=$(mktemp) && trap "rm -f \\"$script\\"" EXIT && trap "exit 130" INT TERM'
+             ' && cat > "$script" && sh "$script" </dev/null'],
+            stdin=script, env={**os.environ, **given}).returncode
+    if status != 0:
+        die(f"guest-init failed in {guest.container}, which exists: fix it, "
+            f"then cayo reinit {guest.profile} {guest.name}")
+
+
+def reinit_guest(guest):
+    """guest-init again, in a guest that exists: after it failed, or changed. It gets what
+    `cayo new` would give it now: variables that were in the environment of `cayo new` must be
+    given again."""
+    if guest.profile.startswith("hostile-"):
+        die("hostile guests get no guest-init")
+    if not os.path.isfile(os.path.join(USER_DIR, "guest-init")):
+        die(f"no {os.path.join(USER_DIR, 'guest-init')}")
+    guest_init(guest)
+
+
+def stop_guest(guest):
+    out("docker", "stop", *guest.containers())
+
+
+def start_guest(guest):
+    """The proxy first, listening before the guest is back; then the guest and its forwarders."""
+    if guest.egress != "none":
+        out("docker", "start", guest.proxy)
+        wait_proxy(guest)
+    out("docker", "start", *[container for container in guest.containers() if container != guest.proxy])
+
+
+def remove_containers(guest):
+    """The guest's containers. Its home volume stays, and so does its network: dev services may
+    be on it, and Docker removes no network that has containers."""
+    containers = guest.containers()
+    if containers:
+        out("docker", "rm", "-f", "-v", *containers)   # -v: also anonymous volumes
+    run("docker", "rm", "-f", guest.check)             # what an interrupted check_proxy_config left
+
+
+def remove_guest(guest):
+    """Removing a guest removes the only copy of whatever in its home was never fetched or pushed,
+    so it asks. Its allow-list goes with it: a later guest of the same name starts from the
+    default."""
+    if not (guest.containers() or ok("docker", "volume", "inspect", guest.home_volume)
+            or ok("docker", "network", "inspect", guest.container)
+            or ok("docker", "container", "inspect", guest.check)):
+        die(f"no guest {guest.container}")
+    sys.stdout.write(f"cayo: remove {guest.container} with its home volume (its repos, and any work "
+                     "not fetched or pushed)? [y/N] ")
+    sys.stdout.flush()
+    if sys.stdin.readline().strip() not in ("y", "Y"):
+        die("not removed")
+    remove_containers(guest)
+    if not ok("docker", "network", "rm", guest.container) and ok("docker", "network", "inspect", guest.container):
+        say(f"kept the network {guest.container}: other containers are on it (dev services?)")
+    if ok("docker", "volume", "inspect", guest.home_volume):
+        out("docker", "volume", "rm", guest.home_volume)
+    if guest.egress == "allowlist" and os.path.lexists(guest.allow_list):   # a hostile guest of that name has none
+        os.remove(guest.allow_list)
+    if os.path.isdir(guest.exchange_dir):
+        try:
+            os.rmdir(guest.exchange_dir)
+        except OSError:
+            say(f"kept {guest.exchange_dir}, which isn't empty")
+
+
+def recreate_guest(guest):
+    require_images(guest)
+    check_proxy_config(guest)
+    ports = forwarded_ports(guest.container)
+    # The hosts it reaches directly were given to `cayo new`; they are kept unless the environment
+    # gives them again.
+    if "CAYO_NO_PROXY" not in FROM_ENV:
+        environment = out("docker", "container", "inspect", "-f", "{{range .Config.Env}}{{println .}}{{end}}",
+                          guest.container)
+        kept = [line[len("no_proxy=localhost,127.0.0.1"):].lstrip(",") for line in environment.splitlines()
+                if line.startswith("no_proxy=localhost,127.0.0.1")]
+        SETTINGS["CAYO_NO_PROXY"] = kept[0] if kept else ""
+    try:
+        remove_containers(guest)
+        new_guest(guest)
+    except BaseException:
+        # From the removal until the new guest stands, a failure leaves the home volume without
+        # its guest.
+        direct = f"CAYO_NO_PROXY={SETTINGS['CAYO_NO_PROXY']} " if SETTINGS["CAYO_NO_PROXY"] else ""
+        again = f" (then forward its ports again: {' '.join(ports)})" if ports else ""
+        # `cayo new` when the container is gone; when it was made but didn't start, recreate again.
+        how = "recreate" if guest.exists() else "new"
+        say(f"recreate stopped halfway. This brings {guest.container} back on its home volume: "
+            f"{direct}cayo {how} {guest.profile} {guest.name}{again}", error=True)
+        raise
+    unforwarded = []
+    for port in ports:
+        try:
+            forward_port(guest, port)
+        except Refused as refusal:
+            say(str(refusal), error=True)
+            unforwarded.append(port)
+    if unforwarded:
+        say(f"these ports of {guest.container} are no longer forwarded: {' '.join(unforwarded)}", error=True)
+    verify_new(guest)
+    if unforwarded:
+        sys.exit(1)
+
+
+# ---- Ports ------------------------------------------------------------------------------------
+
+def forward_port(guest, spec):
+    """A forwarder for one port, on the bridge (Docker publishes no ports of a container that is
+    only on an internal network) and attached to the guest's network. colima forwards the
+    published port to the host's 127.0.0.1."""
+    if guest.egress == "none":
+        die(f"{guest.container} has no network, so no ports to forward")
+    ports = parse_port(spec)
+    if not ports:
+        die(f"not a port, or <port>:<guest-port>: {spec}")
+    host_port, guest_port = ports
+    forwarder = f"{guest.container}-port-{host_port}"
+    if ok("docker", "container", "inspect", forwarder):
+        die(f"port {host_port} is already forwarded")
+    started = run("docker", "run", "-d", "--name", forwarder, "--label", "cayo.role=port", *sidecar_options(guest),
+                  "-p", f"127.0.0.1:{host_port}:{guest_port}", SIDECAR_IMAGE,
+                  "socat", f"TCP-LISTEN:{guest_port},fork,reuseaddr", f"TCP:{guest.container}:{guest_port}")
+    if started.returncode == 0:
+        started = run("docker", "network", "connect", guest.container, forwarder)
+    if started.returncode != 0:
+        sys.stderr.write(started.stderr)
+        run("docker", "rm", "-f", forwarder)
+        die(f"can't forward port {host_port}")
+
+
+def remove_port(guest, port):
+    if re.fullmatch(r"[1-9][0-9]*", port) is None:
+        die(f"not a port: {port}")
+    forwarder = f"{guest.container}-port-{port}"
+    if not ok("docker", "container", "inspect", forwarder):
+        die(f"port {port} isn't forwarded to {guest.container}")
+    out("docker", "rm", "-f", forwarder)
+
+
+def forwarded_ports(container, vm=None):
+    """A guest's forwarded ports, as <host-port>:<guest-port>, read from the forwarders themselves."""
+    prefix = docker(vm) if vm else ("docker",)
+    forwarders = out(*prefix, "ps", "-a", "--filter", f"label=cayo.guest={container}",
+                     "--filter", "label=cayo.role=port", "--format", "{{.Names}}").split()
+    ports = []
+    for forwarder in forwarders:
+        bindings = json.loads(out(*prefix, "container", "inspect", "-f", "{{json .HostConfig.PortBindings}}",
+                                  forwarder))
+        ports += [f"{binding[0]['HostPort']}:{port.split('/')[0]}" for port, binding in (bindings or {}).items()]
+    return ports
+
+
+# ---- Exec -------------------------------------------------------------------------------------
+
+def enter_guest(guest, command):
+    """Without a command: a login shell, the one the image records for the user (bash in the base;
+    your layer may change it). COLORTERM comes along when the calling terminal sets it: it is how
+    programs learn the terminal shows 24-bit colour, and without it an editor falls back to 256.
+    A terminal in the guest only when both ends here are one: with the output piped or captured, a
+    terminal would end its lines in a carriage return and merge stderr into it."""
+    command = command or ["sh", "-c", 'exec "$(getent passwd cayo | cut -d: -f7)" -l']
+    terminal = "-it" if sys.stdin.isatty() and sys.stdout.isatty() else "-i"
+    sys.stdout.flush()
+    os.execvp("docker", ["docker", "exec", terminal, "-e", "COLORTERM", "-w", "/home/cayo/src",
+                         guest.container, *command])
+
+
+# ---- Verification -----------------------------------------------------------------------------
 
 # What verify checks from inside the guest: a script for its shell, which prints a line per check.
 # It gets PROFILE, ALLOWED, OTHERS, HOST_ADDRESS and DOTFILES in its environment.
-guest_checks() { cat <<'EOF'
-result() { if [ "$1" -eq 0 ]; then echo "ok    $2"; else echo "FAIL  $2"; fi; }
+GUEST_CHECKS = r'''result() { if [ "$1" -eq 0 ]; then echo "ok    $2"; else echo "FAIL  $2"; fi; }
 quietly() { "$@" >/dev/null 2>&1; }
 # The proxy's answer, not just a failure: a network that blocks the host would also fail.
 connect_code() { curl -s -m 10 -o /dev/null -w '%{http_connect}' "$1"; }  # HTTPS, through CONNECT
@@ -632,154 +909,222 @@ for o in $OTHERS; do
   ! quietly getent hosts "$o"; result $? "another guest's container doesn't resolve ($o)"
 done
 echo "end of checks"
-EOF
-}
+'''
 
-# verify [allowed-url]: check the guest against README.md's checklist. The container's shape is
-# checked from the host with docker inspect. The rest runs inside the guest, from a script piped
-# to its shell: the host only reads what it prints. allowed-url is a URL the guest's allow-list
-# should let through; without it, that check is skipped. Fails if any check does. The checklist's
-# manual items (the VM's mounts, a dev server on a forwarded port, git push being refused) stay
-# manual. A subshell without -e: a failing check is reported and counted, not fatal.
-verify_guest() (
-  set +e
-  allowed=${1:-}
-  dotfiles=; [ -z "$(guest_dotfiles)" ] || dotfiles=$CAYO_DOTFILES_MOUNT   # where the guest sees them
-  fails=0
-  host_address=192.168.5.2           # the host, as containers in colima's VMs reach it
 
-  result() { if [ "$1" -eq 0 ]; then echo "ok    $2"; else echo "FAIL  $2"; fails=$((fails + 1)); fi; }
-  inspect() { docker container inspect -f "$1" "$guest"; }
+def verify_guest(guest, allowed=""):
+    """Check the guest against README.md's checklist: the lines of the result, each "ok" or "FAIL"
+    and a description, and whether all passed. The container's shape is checked from the host,
+    with docker inspect. The rest runs inside the guest, from a script sent to its shell: the host
+    only reads what it prints. allowed is a URL the guest's allow-list should let through; without
+    it, that check is skipped. The checklist's manual items (the VM's mounts, a dev server on a
+    forwarded port, git push being refused) stay manual."""
+    lines = []
 
-  # The container's shape.
-  [ "$(inspect '{{.HostConfig.Privileged}}')" = false ]; result $? "not privileged"
-  inspect '{{json .HostConfig.CapDrop}}' | grep -q '"ALL"'; result $? "all capabilities dropped"
-  inspect '{{json .HostConfig.SecurityOpt}}' | grep -q 'no-new-privileges:true'; result $? "no-new-privileges"
-  [ "$(inspect '{{.HostConfig.PidMode}}')" != host ]; result $? "own PID namespace"
-  # shellcheck disable=SC2251 # the status is what result reports
-  ! inspect '{{range .Mounts}}{{.Source}} {{end}}' | grep -q 'docker.sock'; result $? "no runtime socket mounted"
-  mounts=$(inspect '{{range .Mounts}}{{.Destination}} {{end}}')
-  expected="/home/cayo /home/cayo/exchange${dotfiles:+ $dotfiles}"
-  [ "$(echo "$mounts" | tr ' ' '\n' | grep . | sort | tr '\n' ' ')" = \
-    "$(echo "$expected" | tr ' ' '\n' | sort | tr '\n' ' ')" ]; result $? "mounts are exactly: $expected"
-  networks=$(inspect '{{range $k, $v := .NetworkSettings.Networks}}{{$k}} {{end}}')
-  case $profile in
-    hostile-sample) [ "$networks" = "none " ]; result $? "no network" ;;
-    *) [ "$networks" = "$guest " ]; result $? "only on its internal network ($guest)" ;;
-  esac
-  if [ -n "$dotfiles" ]; then
-    [ "$(inspect "{{range .Mounts}}{{if eq .Destination \"$dotfiles\"}}{{.RW}}{{end}}{{end}}")" = false ]
-    result $? "dotfiles mounted read-only"
-  fi
+    def result(passed, description):
+        lines.append(f"{'ok   ' if passed else 'FAIL '} {description}")
 
-  # Its sidecars are on a network with a route out: they must not pass packets on.
-  for other in $(docker ps --filter "label=cayo.guest=$guest" --format '{{.Names}}' | grep -vxF "$guest"); do
-    [ "$(docker exec "$other" cat /proc/sys/net/ipv4/ip_forward)" = 0 ]; result $? "$other doesn't forward packets"
-  done
+    shape = json.loads(out("docker", "container", "inspect", guest.container))[0]
+    host, mounts = shape["HostConfig"], shape["Mounts"] or []
+    dotfiles = SETTINGS["CAYO_DOTFILES_MOUNT"] if guest.dotfiles() else ""   # where the guest sees them
+    result(host["Privileged"] is False, "not privileged")
+    result("ALL" in (host["CapDrop"] or []), "all capabilities dropped")
+    result("no-new-privileges:true" in (host["SecurityOpt"] or []), "no-new-privileges")
+    result(host["PidMode"] != "host", "own PID namespace")
+    result(not any("docker.sock" in mount["Source"] for mount in mounts), "no runtime socket mounted")
+    expected = ["/home/cayo", "/home/cayo/exchange"] + ([dotfiles] if dotfiles else [])
+    result(sorted(mount["Destination"] for mount in mounts) == sorted(expected),
+           f"mounts are exactly: {' '.join(expected)}")
+    networks = list(shape["NetworkSettings"]["Networks"])
+    if guest.profile == "hostile-sample":
+        result(networks == ["none"], "no network")
+    else:
+        result(networks == [guest.container], f"only on its internal network ({guest.container})")
+    if dotfiles:
+        result([mount["RW"] for mount in mounts if mount["Destination"] == dotfiles] == [False],
+               "dotfiles mounted read-only")
 
-  # Everything else, from inside the guest.
-  others=$(docker ps -a --filter label=cayo.guest --format '{{.Names}} {{.Label "cayo.guest"}}' \
-    | awk -v own="$guest" '$2 != own { printf "%s ", $1 }')                 # not its own sidecars
-  out=$(guest_checks | docker exec -i -e PROFILE="$profile" -e ALLOWED="$allowed" -e OTHERS="$others" \
-    -e HOST_ADDRESS="$host_address" -e DOTFILES="$dotfiles" "$guest" sh -s)
-  ran=$?
-  printf '%s\n' "$out" | grep -vxF "end of checks"
-  # No FAIL line is no proof: the script may have died, or been killed from inside the guest.
-  [ "$ran" -eq 0 ] && [ "$(printf '%s\n' "$out" | tail -n 1)" = "end of checks" ]
-  result $? "the checks inside the guest ran to the end"
-  fails=$((fails + $(echo "$out" | grep -c '^FAIL' || true)))
-  [ "$fails" -eq 0 ] || { echo "$fails check(s) failed" >&2; exit 1; }
-)
+    # Its sidecars are on a network with a route out: they must not pass packets on.
+    for sidecar in out("docker", "ps", "--filter", f"label=cayo.guest={guest.container}",
+                       "--format", "{{.Names}}").split():
+        if sidecar != guest.container:
+            forwarding = run("docker", "exec", sidecar, "cat", "/proc/sys/net/ipv4/ip_forward")
+            result(forwarding.stdout.strip() == "0", f"{sidecar} doesn't forward packets")
 
-# The checks in short: one line when they all pass, else only the ones that fail.
-verify_briefly() {
-  if checks=$(verify_guest 2>&1); then
-    echo "cayo: $guest passes its $(printf '%s\n' "$checks" | grep -c '^ok') checks"
-  else
-    echo "cayo: $guest fails:" >&2
-    printf '%s\n' "$checks" | grep -v '^ok' >&2
-    return 1
-  fi
-}
+    # Everything else, from inside the guest.
+    labelled = out("docker", "ps", "-a", "--filter", "label=cayo.guest",
+                   "--format", '{{.Names}} {{.Label "cayo.guest"}}')
+    others = [name for name, owner in (line.split() for line in labelled.splitlines())
+              if owner != guest.container]                                    # not its own sidecars
+    inside = run("docker", "exec", "-i", "-e", f"PROFILE={guest.profile}", "-e", f"ALLOWED={allowed}",
+                 "-e", f"OTHERS={' '.join(others)}", "-e", f"HOST_ADDRESS={HOST_ADDRESS}",
+                 "-e", f"DOTFILES={dotfiles}", guest.container, "sh", "-s", input=GUEST_CHECKS)
+    printed = inside.stdout.splitlines()
+    lines += [line for line in printed if line != "end of checks"]
+    # No FAIL line is no proof: the script may have died, or been killed from inside the guest.
+    result(inside.returncode == 0 and printed[-1:] == ["end of checks"],
+           "the checks inside the guest ran to the end")
+    return lines, not any(line.startswith("FAIL") for line in lines)
 
-# On a guest that was just made: that is when a wrong shape would come in (a bug here, a change
-# in Docker or colima).
-verify_new() {
-  verify_briefly || die "$guest is created, but fails its checks: don't use it as it is"
-}
 
-# On every running guest of every running VM: after upgrading colima or Docker, say.
-verify_all() {
-  failed=; checked=
-  for vm in $vms; do
-    vm_running "$vm" || continue
-    for found in $(docker --context "colima-$vm" ps --filter label=cayo.role=guest \
-        --format '{{.Label "cayo.profile"}}/{{.Names}}'); do
-      guest_context "${found%%/*}" "${found#*/cayo-guest-}"
-      checked=1
-      verify_briefly || failed="$failed $guest"
-    done
-  done
-  [ -n "$checked" ] || die "no guest is running, so nothing was checked"
-  [ -z "$failed" ] || die "failing their checks:$failed"
-}
+def verify_command(guest, allowed):
+    lines, passed = verify_guest(guest, allowed)
+    print("\n".join(lines))
+    if not passed:
+        print(f"{sum(line.startswith('FAIL') for line in lines)} check(s) failed", file=sys.stderr)
+        sys.exit(1)
 
-# ---- Listing ---------------------------------------------------------------------------------
 
-# The VMs with their state, and under each running one its guests: profile, name, state and
-# forwarded ports, the first two as the commands take them and the ports as `cayo port` does. A
-# guest that `cayo stop` stopped is "stopped", not Docker's "exited".
-list_guests() {
-  for vm in $vms; do
-    if vm_running "$vm"; then echo "$vm  running"
-    else echo "$vm  not running"; continue; fi
-    docker --context "colima-$vm" ps -a --filter label=cayo.role=guest \
-      --format '{{.Label "cayo.profile"}} {{.Names}} {{.State}}' | sort \
-      | while read -r its_profile container state; do
-          [ "$state" != exited ] || state=stopped
-          ports=$(export DOCKER_CONTEXT="colima-$vm"; forwarded_ports "$container" | tr '\n' ' ')
-          printf '  %-15s %-20s %s%s\n' "$its_profile" "${container#cayo-guest-}" "$state" \
-            "${ports:+  ports: ${ports% }}"
-        done
-  done
-}
+def verify_briefly(guest):
+    """The checks in short: one line when they all pass, else only the ones that fail."""
+    lines, passed = verify_guest(guest)
+    if passed:
+        say(f"{guest.container} passes its {len(lines)} checks")
+    else:
+        failed = [line for line in lines if line.startswith("FAIL")]
+        say(f"{guest.container} fails:", error=True)
+        print("\n".join(failed + [f"{len(failed)} check(s) failed"]), file=sys.stderr)
+    return passed
 
-# ---- Dispatch --------------------------------------------------------------------------------
 
-[ $# -ge 1 ] || usage
-command=$1; shift
-if [ "$command" = verify ] && [ $# -eq 0 ]; then verify_all; exit 0; fi
-case $command in
-  vm)     vm_command "$@" ;;
-  ls)     [ $# -eq 0 ] || usage; list_guests ;;
-  build)  [ $# -eq 0 ] || usage; build_command ;;
-  new|rm|recreate|reinit|stop|start|exec|port|unport|reload|denied|allow|disallow|verify)
-    [ $# -ge 2 ] || usage
-    case $command in                   # what may follow the profile and the name
-      exec)           ;;
-      allow|disallow) [ $# -ge 3 ] || usage ;;
-      port|unport)    [ $# -eq 3 ] || usage ;;
-      verify)         [ $# -le 3 ] || usage ;;
-      *)              [ $# -eq 2 ] || usage ;;
-    esac
-    guest_context "$1" "$2"; shift 2
-    case $command in new|rm) ;; *) require_guest ;; esac
-    case $command in
-      new)      require_free; require_images; check_proxy_config; remove_containers
-                new_guest; verify_new; guest_init ;;
-      rm)       remove_guest ;;
-      recreate) recreate_guest ;;
-      reinit)   reinit_guest ;;
-      stop)     stop_guest ;;
-      start)    start_guest ;;
-      exec)     enter_guest "$@" ;;
-      port)     forward_port "$@" ;;
-      unport)   remove_port "$@" ;;
-      reload)   reload_proxy || die "$guest-proxy keeps the configuration it had" ;;
-      denied)   denied_hosts ;;
-      allow)    allow_hosts "$@" ;;
-      disallow) disallow_hosts "$@" ;;
-      verify)   verify_guest "$@" ;;
-    esac ;;
-  *)      usage ;;
-esac
+def verify_new(guest):
+    """On a guest that was just made: that is when a wrong shape would come in (a bug here, a
+    change in Docker or colima)."""
+    if not verify_briefly(guest):
+        die(f"{guest.container} is created, but fails its checks: don't use it as it is")
+
+
+def verify_all():
+    """On every running guest of every running VM: after upgrading colima or Docker, say."""
+    failed, checked = [], 0
+    for vm in VMS.values():
+        if not vm_running(vm):
+            continue
+        found = out(*docker(vm, "ps", "--filter", "label=cayo.role=guest", "--filter", "label=cayo.profile",
+                            "--format", '{{.Label "cayo.profile"}} {{.Names}}'))
+        for profile, container in (line.split() for line in found.splitlines()):
+            guest = Guest("verify", profile, container[len("cayo-guest-"):])
+            checked += 1
+            if not verify_briefly(guest):
+                failed.append(guest.container)
+    if not checked:
+        die("no guest is running, so nothing was checked")
+    if failed:
+        die(f"failing their checks: {' '.join(failed)}")
+
+
+# ---- Listing ----------------------------------------------------------------------------------
+
+def list_guests():
+    """The VMs with their state, and under each running one its guests: profile, name, state and
+    forwarded ports, the first two as the commands take them and the ports as `cayo port` does. A
+    guest that `cayo stop` stopped is "stopped", not Docker's "exited"."""
+    for vm in VMS.values():
+        if not vm_running(vm):
+            print(f"{vm}  not running")
+            continue
+        print(f"{vm}  running")
+        found = out(*docker(vm, "ps", "-a", "--filter", "label=cayo.role=guest", "--filter", "label=cayo.profile",
+                            "--format", '{{.Label "cayo.profile"}} {{.Names}} {{.State}}'))
+        for profile, container, state in sorted(line.split() for line in found.splitlines()):
+            ports = forwarded_ports(container, vm)
+            print(f"  {profile:<15} {container[len('cayo-guest-'):]:<20} "
+                  f"{'stopped' if state == 'exited' else state}" + (f"  ports: {' '.join(ports)}" if ports else ""))
+
+
+# ---- Dispatch ---------------------------------------------------------------------------------
+
+GUEST_COMMANDS = ("new", "rm", "recreate", "reinit", "stop", "start", "exec", "port", "unport", "reload",
+                  "denied", "allow", "disallow", "verify")
+
+
+def main(arguments):
+    global SETTINGS, FROM_ENV, USER_DIR
+    if not arguments:
+        usage()
+    command, arguments = arguments[0], arguments[1:]
+    # The VM is chosen per command, by Docker context. DOCKER_HOST in the caller's environment
+    # would override that silently, and send every guest command to whatever daemon it names.
+    os.environ.pop("DOCKER_HOST", None)
+    USER_DIR = os.environ.get("CAYO_DIR") or os.path.join(HOME, ".cayo")   # CAYO_DIR: as test/run uses
+    SETTINGS, FROM_ENV = read_settings(os.environ, USER_DIR)
+
+    if command == "vm":
+        vm_command(arguments)
+    elif command == "ls" and not arguments:
+        list_guests()
+    elif command == "build" and not arguments:
+        build_command()
+    elif command == "verify" and not arguments:
+        verify_all()
+    elif command in GUEST_COMMANDS and len(arguments) >= 2:
+        extra = len(arguments) - 2   # what may follow the profile and the name
+        allowed = {"exec": extra >= 0, "allow": extra >= 1, "disallow": extra >= 1, "port": extra == 1,
+                   "unport": extra == 1, "verify": extra <= 1}
+        if not allowed.get(command, extra == 0):
+            usage()
+        guest = Guest(command, arguments[0], arguments[1])
+        arguments = arguments[2:]
+        if command not in ("new", "rm"):
+            require_guest(guest, command)
+        if command == "new":
+            require_free(guest)
+            require_images(guest)
+            check_proxy_config(guest)
+            remove_containers(guest)
+            new_guest(guest)
+            verify_new(guest)
+            guest_init(guest)
+        elif command == "rm":
+            remove_guest(guest)
+        elif command == "recreate":
+            recreate_guest(guest)
+        elif command == "reinit":
+            reinit_guest(guest)
+        elif command == "stop":
+            stop_guest(guest)
+        elif command == "start":
+            start_guest(guest)
+        elif command == "exec":
+            enter_guest(guest, arguments)
+        elif command == "port":
+            forward_port(guest, arguments[0])
+        elif command == "unport":
+            remove_port(guest, arguments[0])
+        elif command == "reload":
+            if not reload_proxy(guest):
+                die(f"{guest.proxy} keeps the configuration it had")
+        elif command == "denied":
+            denied_hosts(guest)
+        elif command == "allow":
+            allow_hosts(guest, arguments)
+        elif command == "disallow":
+            disallow_hosts(guest, arguments)
+        elif command == "verify":
+            verify_command(guest, arguments[0] if arguments else "")
+    else:
+        usage()
+
+
+if __name__ == "__main__":
+    # A signal ends the command the way an error does, so that what it was doing is cleaned up:
+    # a terminal closed under it (HUP) as much as a kill (TERM).
+    signal.signal(signal.SIGTERM, lambda *_: sys.exit(143))
+    signal.signal(signal.SIGHUP, lambda *_: sys.exit(129))
+    try:
+        main(sys.argv[1:])
+        sys.stdout.flush()
+    except Refused as refusal:
+        say(str(refusal), error=True)
+        sys.exit(1)
+    except KeyboardInterrupt:
+        sys.exit(130)
+    except BrokenPipeError:   # the reader of the output left: nothing more to say, to anyone
+        os.dup2(os.open(os.devnull, os.O_WRONLY), sys.stdout.fileno())
+        sys.exit(141)
+    except FileNotFoundError as missing:   # docker or colima not installed, or a file of cayo's gone
+        say(f"{missing.filename} isn't there, or isn't on the PATH" if missing.filename else str(missing), error=True)
+        sys.exit(1)
+    except (OSError, UnicodeDecodeError) as error:
+        say(str(error), error=True)
+        sys.exit(1)
