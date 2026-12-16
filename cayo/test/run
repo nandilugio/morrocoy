@@ -82,6 +82,10 @@ in_vm network connect bridge "$a"
 refuses "verify: fails for a guest with a route around its proxy" "$cayo" verify trusted selftest.a
 in_vm network disconnect bridge "$a"
 check "verify: passes again without that route" "$cayo" verify trusted selftest.a
+# What the guest can write must not bend the checks made inside it: curl's own configuration file.
+echo 'echo "proxy = http://127.0.0.1:1" > ~/.curlrc' | "$cayo" exec trusted selftest.a sh
+check "verify: a ~/.curlrc in the guest doesn't change its checks" "$cayo" verify trusted selftest.a https://example.org
+echo 'rm ~/.curlrc' | "$cayo" exec trusted selftest.a sh
 is "verify: with no arguments, checks every running guest" "$("$cayo" verify 2>&1 | grep -cF "cayo: $a passes its")" 1
 is "egress: a host off the list is refused" "$(connect trusted https://example.com selftest.a)" 403
 "$cayo" denied trusted selftest.a | grep -q 'example\.com'; check "denied: lists it" [ $? -eq 0 ]

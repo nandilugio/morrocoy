@@ -859,17 +859,21 @@ def enter_guest(guest, command):
 # ---- Verification -----------------------------------------------------------------------------
 
 # What verify checks from inside the guest: a script for its shell, which prints a line per check.
-# It gets PROFILE, ALLOWED, OTHERS, HOST_ADDRESS and DOTFILES in its environment.
+# It gets PROFILE, ALLOWED, OTHERS, HOST_ADDRESS and DOTFILES in its environment, and a PATH of
+# system directories only: the image's own may lead into the home, where the guest could put a
+# curl of its own.
 GUEST_CHECKS = r'''result() { if [ "$1" -eq 0 ]; then echo "ok    $2"; else echo "FAIL  $2"; fi; }
 quietly() { "$@" >/dev/null 2>&1; }
+# curl -q, first: without ~/.curlrc, which is the guest's to write, and could send every probe to
+# a proxy of its own that answers as these checks expect.
 # The proxy's answer, not just a failure: a network that blocks the host would also fail.
-connect_code() { curl -s -m 10 -o /dev/null -w '%{http_connect}' "$1"; }  # HTTPS, through CONNECT
-http_code() { curl -s -m 10 -o /dev/null -w '%{http_code}' "$1"; }
+connect_code() { curl -q -s -m 10 -o /dev/null -w '%{http_connect}' "$1"; }  # HTTPS, through CONNECT
+http_code() { curl -q -s -m 10 -o /dev/null -w '%{http_code}' "$1"; }
 # Whether the proxy let a URL through: the CONNECT succeeded (HTTPS), or a plain-HTTP answer came
 # from somewhere other than the proxy's refusal. What the site answers (a 404 to GET /) is not
 # the question.
 passed() {
-  case $(curl -s -m 15 -o /dev/null -w '%{http_connect} %{http_code}' "$1") in
+  case $(curl -q -s -m 15 -o /dev/null -w '%{http_connect} %{http_code}' "$1") in
     "200 "*) return 0 ;; "000 000"|"000 403") return 1 ;; "000 "*) return 0 ;; *) return 1 ;;
   esac
 }
@@ -880,7 +884,7 @@ result $? "no container runtime socket"
 
 if [ "$PROFILE" = hostile-sample ]; then
   [ "$(wc -l < /proc/net/route)" -le 1 ]; result $? "no routes"
-  ! quietly curl -fsS -m 5 https://1.1.1.1; result $? "no connection to the internet"
+  ! quietly curl -q -fsS -m 5 https://1.1.1.1; result $? "no connection to the internet"
   echo "end of checks"; exit 0
 fi
 
@@ -903,8 +907,8 @@ esac
 ! grep -Eq '^[^[:space:]]+[[:space:]]+00000000[[:space:]]' /proc/net/route; result $? "no default route"
 [ "$(http_code "http://$HOST_ADDRESS")" = 403 ]; result $? "the proxy refuses the host ($HOST_ADDRESS)"
 [ "$(http_code http://10.0.0.1)" = 403 ]; result $? "the proxy refuses a private address"
-! quietly curl -fsS -m 5 --noproxy '*' "http://$HOST_ADDRESS"; result $? "no route to the host around the proxy"
-! quietly curl -fsS -m 5 --noproxy '*' https://1.1.1.1; result $? "no route out around the proxy"
+! quietly curl -q -fsS -m 5 --noproxy '*' "http://$HOST_ADDRESS"; result $? "no route to the host around the proxy"
+! quietly curl -q -fsS -m 5 --noproxy '*' https://1.1.1.1; result $? "no route out around the proxy"
 for o in $OTHERS; do
   ! quietly getent hosts "$o"; result $? "another guest's container doesn't resolve ($o)"
 done
@@ -958,7 +962,8 @@ def verify_guest(guest, allowed=""):
               if owner != guest.container]                                    # not its own sidecars
     inside = run("docker", "exec", "-i", "-e", f"PROFILE={guest.profile}", "-e", f"ALLOWED={allowed}",
                  "-e", f"OTHERS={' '.join(others)}", "-e", f"HOST_ADDRESS={HOST_ADDRESS}",
-                 "-e", f"DOTFILES={dotfiles}", guest.container, "sh", "-s", input=GUEST_CHECKS)
+                 "-e", f"DOTFILES={dotfiles}", "-e", "PATH=/usr/sbin:/usr/bin:/sbin:/bin",
+                 guest.container, "/bin/sh", "-s", input=GUEST_CHECKS)
     printed = inside.stdout.splitlines()
     lines += [line for line in printed if line != "end of checks"]
     # No FAIL line is no proof: the script may have died, or been killed from inside the guest.

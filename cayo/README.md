@@ -266,7 +266,7 @@ Deploying runs guest-written code with your privileges; the guarantee is that wh
 
 `cayo new` and `cayo recreate` run these checks on the guest they made, `cayo new` before your `guest-init` runs in it, showing only what fails: creation is when a wrong shape would come in, from a bug in cayo or a change in Docker or colima. Nothing a guest does can change what they check, so they aren't repeated at every `cayo exec`; run them yourself after upgrading colima or Docker: `cayo verify`, with no arguments, checks every running guest the same short way.
 
-`cayo verify <profile> <name> [allowed-url]` checks the container's shape from the host (`docker inspect`), then pipes a script into the guest's shell and reads what it prints, so nothing from the guest runs on the host. It exits non-zero if any check fails.
+`cayo verify <profile> <name> [allowed-url]` checks the container's shape from the host (`docker inspect`), then pipes a script into the guest's shell and reads what it prints, so nothing from the guest runs on the host. In the guest, the script runs the system's tools only (a fixed `PATH`) and `curl` without its configuration file: both could otherwise come from the home, which is the guest's to write. It exits non-zero if any check fails.
 
 | Profile | Checks |
 |---|---|
